@@ -125,6 +125,7 @@ import (
 	"github.com/fount-labs/fount-broker/internal/jobcred"
 	"github.com/fount-labs/fount-broker/internal/link"
 	"github.com/fount-labs/fount-broker/internal/mail"
+	"github.com/fount-labs/fount-broker/internal/policy"
 	"github.com/fount-labs/fount-broker/internal/route"
 	"github.com/fount-labs/fount-broker/internal/teambill"
 )
@@ -176,6 +177,8 @@ func run() error {
 	mailLoop := flag.Bool("mail", false, "receive Cloud workers' mail from the mail edge: each worker with a mailbox gets its requests as thread turns")
 	entitlementsAPI := flag.String("mail-entitlements", "", "with --mail: fount-infra's API, https://api.fount.sh/, which issues Cloud mailboxes' entitlements to this coordinator (POST coordinator/mail-entitlement, signed with the job-signing key), so they renew with every laptop closed; without it nothing renews them")
 	teamBillingAPI := flag.String("team-billing", "", "fount-infra's API, https://api.fount.sh/, which firm teams' subscriptions are asked of (POST coordinator/team-entitlement) and whose billing statements this coordinator signs, both with the job-signing key; without it teams have no billing")
+	mailEdgeHost := flag.String("mail-edge-host", policy.MailEdgeHost, "with --mail: the mail edge's hostname, such as the dev edge's. A flag, not an environment variable, so it is in the measured config")
+	mailEdgeRepo := flag.String("mail-edge-repo", policy.MailEdgeRepo, "with --mail: GitHub repository whose releases --mail-edge-host must run, checked against its attestation")
 	mailAuthority := flag.String("mail-generation-authority", "", "with --mail and --wrapping-key dev: a file holding the Ed25519 seed a dev edge has as COORDINATOR_AUTHORITY_KEY, made on first run, or env:NAME for a base64 seed in $NAME; the coordinator signs its own generation certificates with it, standing in for the vault")
 	audience := flag.String("client-audience", os.Getenv("FOUNT_CLIENT_AUDIENCE"), "with --client-listen: the coordinator's origin, https://<host>, which worker grants must name")
 	vol := volumeFlags{}
@@ -382,7 +385,7 @@ func run() error {
 		}
 		return err
 	}
-	mailCfg, err := mailConfig(*mailLoop, *mailAuthority, keys.mode, *dir, generations(dur, side))
+	mailCfg, err := mailConfig(*mailLoop, *mailEdgeHost, *mailEdgeRepo, *mailAuthority, keys.mode, *dir, generations(dur, side))
 	if err != nil {
 		return err
 	}
@@ -583,19 +586,29 @@ func readJobConfig(value string) (json.RawMessage, error) {
 	return json.RawMessage(data), nil
 }
 
-// mailConfig is the mail loop's, against the attested mail edge. It renews
+// mailConfig is the mail loop's, against the attested mail edge at host,
+// built from repo: the policy's unless --mail-edge-host names another. It renews
 // Cloud mailboxes only with --mail-entitlements (run). Its generation is the
 // Cloud vault's (decision 18), or a dev one from --dev-vault or
 // --mail-generation-authority; with one the loop reads the edge's changes
 // feed. A dev coordinator without one names none, and polls each mailbox.
-func mailConfig(on bool, authority, keyMode, dir string, gen mail.GenerationSource) (coordinator.MailConfig, error) {
+func mailConfig(on bool, host, repo, authority, keyMode, dir string, gen mail.GenerationSource) (coordinator.MailConfig, error) {
 	if !on {
 		if authority != "" && gen == nil {
 			return coordinator.MailConfig{}, errors.New("--mail-generation-authority needs --mail or --dev-vault")
 		}
+		if host != policy.MailEdgeHost || repo != policy.MailEdgeRepo {
+			return coordinator.MailConfig{}, errors.New("--mail-edge-host and --mail-edge-repo need --mail")
+		}
 		return coordinator.MailConfig{}, nil
 	}
-	cfg := coordinator.MailConfig{Service: mail.New(route.NewMailEdge(), coordinator.NoLocalCheck{}), Send: true}
+	if host == "" || repo == "" || strings.ContainsAny(host, "/:") {
+		return coordinator.MailConfig{}, fmt.Errorf("--mail-edge-host %q and --mail-edge-repo %q: a hostname and a repository", host, repo)
+	}
+	if host != policy.MailEdgeHost || repo != policy.MailEdgeRepo {
+		log.Printf("mail: the edge is %s, built from %s", host, repo)
+	}
+	cfg := coordinator.MailConfig{Service: mail.New(route.NewMailEdgeAt(host, repo), coordinator.NoLocalCheck{}), Send: true}
 	if gen != nil {
 		// Mail runs under this process's generation, from the Cloud vault
 		// or the dev vault, the one backups count under.

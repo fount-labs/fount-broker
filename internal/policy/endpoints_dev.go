@@ -11,7 +11,9 @@ import (
 // license API's base URL. FOUNT_BROKER_PROXY is the model proxy's origin, such
 // as http://localhost:3000. FOUNT_BROKER_MAIL_EDGE is a dev edge's Device API
 // origin, such as https://localhost:18443, reached without attestation and
-// without checking its certificate. Release builds don't compile this file.
+// without checking its certificate; FOUNT_BROKER_MAIL_EDGE_HOST and
+// FOUNT_BROKER_MAIL_EDGE_REPO name an attested one. Release builds don't
+// compile this file.
 
 func FountAPIBase() string {
 	if base := strings.TrimRight(os.Getenv("FOUNT_BROKER_FOUNT_API"), "/"); base != "" {
@@ -42,6 +44,13 @@ func MailEdgeDev() string {
 		return origin + "/"
 	}
 	return ""
+}
+
+// MailEdgeAtDev is an attested edge's host and the config repo it must run,
+// from FOUNT_BROKER_MAIL_EDGE_HOST and FOUNT_BROKER_MAIL_EDGE_REPO, in place of
+// MailEdgeHost and MailEdgeRepo: the dev edge's.
+func MailEdgeAtDev() (host, repo string) {
+	return strings.TrimSpace(os.Getenv("FOUNT_BROKER_MAIL_EDGE_HOST")), strings.TrimSpace(os.Getenv("FOUNT_BROKER_MAIL_EDGE_REPO"))
 }
 
 // CoordinatorDev is a coordinator's origin and the config repo it must run,

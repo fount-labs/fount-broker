@@ -13,5 +13,9 @@ func newMail() (*mail.Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	return mail.New(mailEdge(), &verify.Process{Command: cmd, DNS: verify.NewDoH(policy.MailDNSResolvers)}), nil
+	edge, err := mailEdge()
+	if err != nil {
+		return nil, err
+	}
+	return mail.New(edge, &verify.Process{Command: cmd, DNS: verify.NewDoH(policy.MailDNSResolvers)}), nil
 }
