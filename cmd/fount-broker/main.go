@@ -58,7 +58,7 @@ func main() {
 	defer stop()
 
 	vault := broker.NewVault()
-	b := broker.New(version, newRoutes(vault, nil), vault)
+	b := broker.New(version, newRoutes(vault, nil, policy.FountProxyBase()), vault)
 	if m, err := newMail(); err != nil {
 		log.Printf("mail unavailable: %v", err)
 	} else {
@@ -90,22 +90,24 @@ func main() {
 // newRoutes is every route, holding vault's credentials. Routes made with the
 // same routers share the Tinfoil router discovery chose, and nil discovers
 // for these routes alone.
-func newRoutes(vault *broker.Vault, routers *route.RouterMemory) map[string]route.Route {
+// newRoutes reaches Fount's model proxy at proxyBase: FountProxyBase on a
+// device, RunnerProxyBase in a Cloud runner.
+func newRoutes(vault *broker.Vault, routers *route.RouterMemory, proxyBase string) map[string]route.Route {
 	cacheSecret := func() string {
 		s, _ := vault.Get(policy.CredentialTinfoilCacheSecret)
 		return s
 	}
-	tinfoil := route.NewTinfoil(policy.TinfoilProxyBase(), cacheSecret)
+	tinfoil := route.NewTinfoil(policy.TinfoilProxyBase(proxyBase), cacheSecret)
 	if routers != nil {
-		tinfoil = route.NewTinfoilRemembering(policy.TinfoilProxyBase(), cacheSecret, routers)
+		tinfoil = route.NewTinfoilRemembering(policy.TinfoilProxyBase(proxyBase), cacheSecret, routers)
 	}
 	vault.OnChange(policy.CredentialTinfoilCacheSecret, tinfoil.Reset)
 	return map[string]route.Route{
 		policy.RouteTinfoil: tinfoil,
 		policy.RouteTinfoilWebSearch: route.NewTinfoilEnclave(
-			policy.TinfoilWebSearchHost, policy.TinfoilWebSearchRepo, policy.FountProxyBase()),
+			policy.TinfoilWebSearchHost, policy.TinfoilWebSearchRepo, proxyBase),
 		policy.RouteFountAPI:    route.NewHTTPS(policy.FountAPIBase(), nil),
-		policy.RouteFountProxy:  route.NewHTTPS(policy.FountProxyBase(), nil),
+		policy.RouteFountProxy:  route.NewHTTPS(proxyBase, nil),
 		policy.RouteModels:      route.NewHTTPS(policy.ModelsBase, func() any { return policy.ModelFiles }),
 		policy.RouteOpenRouter:  route.NewHTTPS(policy.OpenRouterBase, nil),
 		policy.RouteHuggingFace: route.NewHTTPS(policy.HuggingFaceBase, func() any { return policy.VisionModels }, policy.HuggingFaceRedirectHosts...),
