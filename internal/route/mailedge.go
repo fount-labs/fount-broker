@@ -18,7 +18,7 @@ import (
 )
 
 // MailEdge is the Device API transport: TLS pinned to the key the edge's
-// Tinfoil attestation endorses, verified against policy.MailEdgeRepo. It also
+// Tinfoil attestation endorses, verified against its config repo. It also
 // reports the message-signing key that attestation endorses, which is how the
 // broker knows a boot's key came from the enclave and not from storage.
 type MailEdge struct {
@@ -28,9 +28,13 @@ type MailEdge struct {
 	client *tinfoil.EnclaveHTTPClient
 }
 
-func NewMailEdge() *MailEdge {
-	return &MailEdge{host: policy.MailEdgeHost, repo: policy.MailEdgeRepo}
-}
+// NewMailEdge is Fount Mail's edge, policy.MailEdgeHost built from
+// policy.MailEdgeRepo.
+func NewMailEdge() *MailEdge { return NewMailEdgeAt(policy.MailEdgeHost, policy.MailEdgeRepo) }
+
+// NewMailEdgeAt is the edge at host, which must be built from repo, such as
+// the dev edge.
+func NewMailEdgeAt(host, repo string) *MailEdge { return &MailEdge{host: host, repo: repo} }
 
 func (m *MailEdge) current(ctx context.Context) (*tinfoil.EnclaveHTTPClient, error) {
 	m.mu.Lock()

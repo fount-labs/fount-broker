@@ -17,3 +17,15 @@ func TestReleaseProxyBases(t *testing.T) {
 		t.Errorf("TinfoilProxyBase(RunnerProxyBase()) = %q, want %q", got, want)
 	}
 }
+
+func TestReleaseBuildsIgnoreTheDevMailEdge(t *testing.T) {
+	t.Setenv("FOUNT_BROKER_MAIL_EDGE", "https://localhost:18443")
+	t.Setenv("FOUNT_BROKER_MAIL_EDGE_HOST", "dev-edge.fount.containers.tinfoil.dev")
+	t.Setenv("FOUNT_BROKER_MAIL_EDGE_REPO", "fount-labs/fount-mail-edge-dev")
+	if got := MailEdgeDev(); got != "" {
+		t.Errorf("MailEdgeDev() = %q", got)
+	}
+	if host, repo := MailEdgeAtDev(); host != "" || repo != "" {
+		t.Errorf("MailEdgeAtDev() = %q, %q", host, repo)
+	}
+}

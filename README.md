@@ -215,7 +215,9 @@ scripts/build-release.sh v0.0.0   # writes dist/
 ```
 
 `-tags dev` builds a binary that honours `FOUNT_BROKER_PROXY`,
-`FOUNT_BROKER_FOUNT_API` and `FOUNT_BROKER_MAIL_EDGE`. Release builds don't contain that code. The wire
+`FOUNT_BROKER_FOUNT_API`, `FOUNT_BROKER_MAIL_EDGE` (an unattested local edge),
+and `FOUNT_BROKER_MAIL_EDGE_HOST` with `FOUNT_BROKER_MAIL_EDGE_REPO` (an
+attested edge, such as the dev edge). Release builds don't contain that code. The wire
 format is in [`internal/protocol`](internal/protocol/protocol.go).
 
 A release build reaches Fount's model proxy at `https://api.fount.sh/proxy/`

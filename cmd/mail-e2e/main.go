@@ -9,6 +9,9 @@
 //	go build -tags dev -o /tmp/fb ./cmd/fount-broker
 //	go run -tags dev ./cmd/mail-e2e -broker /tmp/fb -keys ADDRESS.json -license LICENSE \
 //	    -api https://…/prod -owner you@example.com -boots ID,ID
+//
+// -domain, -edge-host and -edge-repo name another attested edge, such as the
+// dev edge on dev.fountbox.com; they default to Fount Mail's.
 package main
 
 import (
@@ -33,6 +36,7 @@ import (
 
 	"github.com/fount-labs/fount-broker/internal/frame"
 	"github.com/fount-labs/fount-broker/internal/mail"
+	"github.com/fount-labs/fount-broker/internal/policy"
 	"github.com/fount-labs/fount-broker/internal/protocol"
 	"github.com/fount-labs/fount-broker/internal/route"
 )
@@ -119,6 +123,9 @@ func main() {
 	api := flag.String("api", "", "the dev Fount API base, for license_entitlement")
 	owner := flag.String("owner", "", "the mailbox's one routing owner, re-sent at version 1; skipped if empty")
 	bootIDs := flag.String("boots", "", "comma-separated boot ids to look up on the edge directly")
+	domain := flag.String("domain", "fountbox.com", "the edge's mail domain, the address's after the @")
+	edgeHost := flag.String("edge-host", policy.MailEdgeHost, "the attested edge's hostname, handed to the broker as FOUNT_BROKER_MAIL_EDGE_HOST")
+	edgeRepo := flag.String("edge-repo", policy.MailEdgeRepo, "GitHub repository whose releases -edge-host must run, handed to the broker as FOUNT_BROKER_MAIL_EDGE_REPO")
 	flag.Parse()
 	log.SetFlags(0)
 
@@ -136,13 +143,17 @@ func main() {
 	signing := ed25519.NewKeyFromSeed(addr.SigningKey)
 	ownerChange := ed25519.NewKeyFromSeed(addr.OwnerChangeKey)
 	mbox := addr.MailboxID
+	handle, onDomain := strings.CutSuffix(addr.Address, "@"+*domain)
+	if !onDomain {
+		log.Fatalf("keys file: %s isn't on %s (-domain)", addr.Address, *domain)
+	}
 	fmt.Printf("address %s mailbox %s\n", addr.Address, mbox)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
 	// The edge directly, through the broker's attested transport.
-	edge := route.NewMailEdge()
+	edge := route.NewMailEdgeAt(*edgeHost, *edgeRepo)
 	start := time.Now()
 	attested, err := edge.AttestedSigningKey(ctx)
 	if err != nil {
@@ -184,7 +195,8 @@ func main() {
 
 	// The broker, as the app drives it.
 	cmd := exec.CommandContext(ctx, *brokerBin)
-	cmd.Env = []string{"FOUNT_BROKER_FOUNT_API=" + *api, "HOME=" + os.Getenv("HOME"), "PATH=" + os.Getenv("PATH")}
+	cmd.Env = []string{"FOUNT_BROKER_FOUNT_API=" + *api, "FOUNT_BROKER_MAIL_EDGE_HOST=" + *edgeHost, "FOUNT_BROKER_MAIL_EDGE_REPO=" + *edgeRepo,
+		"HOME=" + os.Getenv("HOME"), "PATH=" + os.Getenv("PATH")}
 	cmd.Stderr = os.Stderr
 	stdin, _ := cmd.StdinPipe()
 	stdout, _ := cmd.StdoutPipe()
@@ -264,7 +276,6 @@ func main() {
 		fmt.Printf("%-22s result status=%d (no entitlement)\n", "license_entitlement", lr.Status)
 	}
 
-	handle := strings.TrimSuffix(addr.Address, "@fountbox.com")
 	if ent != "" {
 		rep, body = s.send(protocol.Request{Kind: protocol.KindMail, Op: "handle", Path: handle,
 			Headers: signed(signing, "", "GET", "/handle/"+handle, nil, ent)}, nil)
