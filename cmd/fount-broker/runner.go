@@ -150,7 +150,7 @@ func runner(args []string) error {
 	// names a router this enclave can't reach.
 	routers := &route.RouterMemory{}
 	r := &relay.Relay{Sockets: *sockets, Link: side, NewBroker: func(vault *broker.Vault) *broker.Broker {
-		b := broker.New(version, newRoutes(vault, routers), vault)
+		b := broker.New(version, newRoutes(vault, routers, policy.RunnerProxyBase()), vault)
 		b.Locked = true
 		return b
 	}}

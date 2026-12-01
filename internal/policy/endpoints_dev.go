@@ -27,6 +27,15 @@ func FountProxyBase() string {
 	return fountProxyBase
 }
 
+// RunnerProxyBase takes the same FOUNT_BROKER_PROXY: a dev runner reaches the
+// dev proxy directly.
+func RunnerProxyBase() string {
+	if origin := strings.TrimRight(os.Getenv("FOUNT_BROKER_PROXY"), "/"); origin != "" {
+		return origin + "/proxy/"
+	}
+	return runnerProxyBase
+}
+
 // MailEdgeDev is a dev edge's origin, or "" to use the attested edge.
 func MailEdgeDev() string {
 	if origin := strings.TrimRight(os.Getenv("FOUNT_BROKER_MAIL_EDGE"), "/"); origin != "" {

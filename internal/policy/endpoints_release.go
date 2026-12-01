@@ -5,6 +5,8 @@ package policy
 func FountAPIBase() string   { return fountAPIBase }
 func FountProxyBase() string { return fountProxyBase }
 
+func RunnerProxyBase() string { return runnerProxyBase }
+
 func MailEdgeDev() string { return "" }
 
 func CoordinatorDev() (origin, repo string) { return "", "" }

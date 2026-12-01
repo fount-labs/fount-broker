@@ -218,6 +218,11 @@ scripts/build-release.sh v0.0.0   # writes dist/
 `FOUNT_BROKER_FOUNT_API` and `FOUNT_BROKER_MAIL_EDGE`. Release builds don't contain that code. The wire
 format is in [`internal/protocol`](internal/protocol/protocol.go).
 
+A release build reaches Fount's model proxy at `https://api.fount.sh/proxy/`
+(CloudFront), except as `fount-broker runner` in a Cloud runner, which uses
+`https://proxy.fount.sh/proxy/`: fount-infra's NLB on fixed addresses, since a
+Tinfoil allowlist holds the addresses one DNS answer gave at deploy (decision 39).
+
 ## Coordinator (in development)
 
 In Fount Cloud the broker's role grows into the coordinator

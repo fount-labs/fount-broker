@@ -377,14 +377,19 @@ const (
 	TinfoilWebSearchRepo = "tinfoilsh/confidential-websearch"
 )
 
-// Release endpoints. A dev build can override the first two; see
+// Release endpoints. A dev build can override the first three; see
 // endpoints_dev.go.
 const (
 	fountAPIBase   = "https://api.fount.sh/"
 	fountProxyBase = "https://api.fount.sh/proxy/"
-	ModelsBase     = "https://fount-embedding-models.s3.us-east-1.amazonaws.com/models/"
-	OpenRouterBase = "https://openrouter.ai/api/v1/"
+	// The same proxy for a Cloud runner, through fount-infra's NLB on fixed
+	// addresses (decision 39): a Tinfoil allowlist holds the addresses one DNS
+	// answer gave at deploy, and CloudFront's change.
+	runnerProxyBase = "https://proxy.fount.sh/proxy/"
+	ModelsBase      = "https://fount-embedding-models.s3.us-east-1.amazonaws.com/models/"
+	OpenRouterBase  = "https://openrouter.ai/api/v1/"
 )
 
-// TinfoilProxyBase is where sealed Tinfoil requests go.
-func TinfoilProxyBase() string { return FountProxyBase() + "v1/" }
+// TinfoilProxyBase is where sealed Tinfoil requests go, under proxyBase
+// (FountProxyBase or RunnerProxyBase).
+func TinfoilProxyBase(proxyBase string) string { return proxyBase + "v1/" }
