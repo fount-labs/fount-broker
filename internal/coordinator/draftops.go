@@ -146,6 +146,9 @@ func pendingDraftEntry(th *threadRecord, id string) (*threadEntry, error) {
 	d := e.Draft
 	switch d.State {
 	case draftSent:
+		if d.Approval == nil {
+			return nil, refusal{code: CodeAlreadySent, detail: map[string]string{"by": "agent", "via": viaAgent, "at": e.At.Format(time.RFC3339)}}
+		}
 		return nil, refusal{code: CodeAlreadySent, detail: map[string]string{"by": d.Approval.By, "via": d.Approval.Via, "at": d.Approval.At.Format(time.RFC3339)}}
 	case draftDiscarded:
 		return nil, refusal{code: CodeAlreadyDiscarded, detail: map[string]string{"by": d.Discarded.By, "at": d.Discarded.At.Format(time.RFC3339)}}
@@ -356,12 +359,22 @@ func (a sendAgainArgs) applyDraft(c *Coordinator, t *Tree, th *threadRecord, dev
 		// A new attempt is new bytes under a new Message-ID. It goes only if
 		// its text and every file are the ones approved; the approval stays
 		// the approver's, and the resend is recorded as whoever asked.
-		if p := unsigned(d, was); p != "" || sha256Hex([]byte(d.Text)) != r.Approval.SentTextHash {
+		if p := unsigned(d, was); p != "" || (r.Approval != nil && sha256Hex([]byte(d.Text)) != r.Approval.SentTextHash) {
 			return nil, effects{}, refusal{code: CodeFilesChanged, detail: map[string]string{"path": p}}
 		}
 		next, err := loadSend(t, d.SendID)
 		if err != nil {
 			return nil, effects{}, err
+		}
+		if r.Approval == nil {
+			// The agent's own send, asked for again by a person: still the
+			// agent's bytes, which no one approved; the event says who asked.
+			next.Agent = r.Agent
+			if err := c.startSending(t, th.WorkerID, next, now); err != nil {
+				return nil, effects{}, err
+			}
+			r = next
+			break
 		}
 		ap := *r.Approval
 		ap.Hash = next.Hash

@@ -623,7 +623,7 @@ func (c *Coordinator) Load() Load {
 func (c *Coordinator) execute(ctx context.Context, job Job, w Worker, spec JobSpec) {
 	defer c.running.Done()
 	c.followJob(w.ID, job.ThreadID)
-	kept, dropped, err := c.runJob(ctx, job, w, spec)
+	kept, dropped, scoped, err := c.runJob(ctx, job, w, spec)
 	if err != nil {
 		// The error goes on the volume, outside the DEK, so it says what failed
 		// and never quotes the job.
@@ -634,7 +634,7 @@ func (c *Coordinator) execute(ctx context.Context, job Job, w Worker, spec JobSp
 	}
 	c.mu.Lock()
 	j := c.state.Jobs[job.ID]
-	j.Ended, j.Kept, j.Dropped = time.Now().UTC(), kept, dropped
+	j.Ended, j.Kept, j.Dropped, j.Scoped = time.Now().UTC(), kept, dropped, scoped
 	switch {
 	case j.State == JobCancelled:
 	case err != nil:
@@ -662,7 +662,7 @@ func (c *Coordinator) execute(ctx context.Context, job Job, w Worker, spec JobSp
 // (exit 2). Its events and stderr are kept with the worker for the app to show.
 var errRunnerFailed = errors.New("the runner failed the job")
 
-func (c *Coordinator) runJob(ctx context.Context, job Job, w Worker, spec JobSpec) (kept, dropped int, err error) {
+func (c *Coordinator) runJob(ctx context.Context, job Job, w Worker, spec JobSpec) (kept, dropped int, scoped bool, err error) {
 	// A job whose index is out of date still runs: its runner indexes what
 	// changed in a copy of its own.
 	if err := c.refreshIndex(ctx, job, w); err != nil {
@@ -670,7 +670,7 @@ func (c *Coordinator) runJob(ctx context.Context, job Job, w Worker, spec JobSpe
 	}
 	root, err := os.MkdirTemp(c.cfg.WorkDir, job.ID+"-")
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, false, err
 	}
 	defer os.RemoveAll(root)
 	dirs := JobDirs{
@@ -680,24 +680,32 @@ func (c *Coordinator) runJob(ctx context.Context, job Job, w Worker, spec JobSpe
 		JobFile:   filepath.Join(root, "job.json"),
 	}
 	var given map[string]string
+	var scope *jobScope
 	if err := c.view(w.ID, anyDevice, func(t *Tree) (err error) {
-		if given, err = materialize(t, dirs); err != nil {
+		if scope, err = jobScopeOf(t, spec.ThreadID); err != nil {
 			return err
 		}
-		return writeListings(t, dirs.Workspace, given)
+		if given, err = materializeScoped(t, dirs, scope); err != nil {
+			return err
+		}
+		return writeListings(t, dirs.Workspace, given, scope)
 	}); err != nil {
 		// The detail names the worker's files, which the volume mustn't hold.
-		return 0, 0, errors.New("couldn't prepare the job's folder")
+		return 0, 0, false, errors.New("couldn't prepare the job's folder")
+	}
+	if scope != nil {
+		// The job's own session is the only one it was given.
+		spec.SessionID = scope.session
 	}
 	runnerJob, err := spec.runnerJob()
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, false, err
 	}
 	if dirs.Credentials, err = c.credentials(w, job); err != nil {
-		return 0, 0, err
+		return 0, 0, false, err
 	}
 	if err := os.WriteFile(dirs.JobFile, runnerJob, fileMode); err != nil {
-		return 0, 0, err
+		return 0, 0, false, err
 	}
 
 	result, runErr := c.cfg.Runner.Run(ctx, job.Runner, w.Account, dirs)
@@ -714,6 +722,9 @@ func (c *Coordinator) runJob(ctx context.Context, job Job, w Worker, spec JobSpe
 		results = &Results{Writes: map[string][]byte{}}
 	}
 	results.Writes[prefixJobs+job.ID+"/events.jsonl"] = result.Events
+	if data, err := json.Marshal(givenRecord{Scoped: scope != nil, Given: given}); err == nil {
+		results.Writes[givenPath(job.ID)] = data
+	}
 	if result.Enclave != nil {
 		if data, err := json.Marshal(result.Enclave); err == nil {
 			results.Writes[prefixJobs+job.ID+"/"+enclaveFile] = data
@@ -724,20 +735,20 @@ func (c *Coordinator) runJob(ctx context.Context, job Job, w Worker, spec JobSpe
 	}
 	// The error isn't logged: it can name the worker's files.
 	if err := c.change(w.ID, anyDevice, func(t *Tree) error { return apply(t, results) }); err != nil {
-		return 0, 0, errors.New("couldn't keep the job's results")
+		return 0, 0, false, errors.New("couldn't keep the job's results")
 	}
-	kept, dropped = len(results.Writes), len(results.Dropped)
+	kept, dropped, scoped = len(results.Writes), len(results.Dropped), scope != nil
 	switch {
 	case c.cancelled(job.ID):
-		return kept, dropped, nil
+		return kept, dropped, scoped, nil
 	case runErr != nil:
-		return kept, dropped, runErr
+		return kept, dropped, scoped, runErr
 	case collectErr != nil:
-		return kept, dropped, errors.New("couldn't read back the job's results; the reason is kept with the email agent")
+		return kept, dropped, scoped, errors.New("couldn't read back the job's results; the reason is kept with the email agent")
 	case result.ExitCode != 0:
-		return kept, dropped, fmt.Errorf("%w (exit %d)", errRunnerFailed, result.ExitCode)
+		return kept, dropped, scoped, fmt.Errorf("%w (exit %d)", errRunnerFailed, result.ExitCode)
 	}
-	return kept, dropped, nil
+	return kept, dropped, scoped, nil
 }
 
 // refreshIndex runs the index step (§5.5) in a sandbox of its own when the

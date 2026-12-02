@@ -135,7 +135,7 @@ func TestASealedSetupRoundTripsAndIsChecked(t *testing.T) {
 		"no mode, as nothing is preselected": func(s *MailSetup) { s.Reply = SetupReply{} },
 		"an unknown mode":                    func(s *MailSetup) { s.Reply.Mode = "off" },
 		"full_owner, gone":                   func(s *MailSetup) { s.Reply.Mode = "full_owner" },
-		"full without sign-off":              func(s *MailSetup) { s.Reply.SignOff = false },
+		"no sign-off without the disclosure": func(s *MailSetup) { s.Reply.SignOff, s.Reply.AcceptDisclosure = false, false },
 		"full without the disclosure":        func(s *MailSetup) { s.Reply.AcceptDisclosure = false },
 		"an owner who isn't a requester":     func(s *MailSetup) { s.Reply.Owner = "zoe@example.com" },
 		"a worker's address as requester":    func(s *MailSetup) { s.Requesters[1].Address = "ar.smith@fountbox.com" },

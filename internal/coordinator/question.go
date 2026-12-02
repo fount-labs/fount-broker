@@ -54,6 +54,8 @@ const (
 const (
 	viaApp   = "app"
 	viaEmail = "email"
+	// viaAgent is a reply the agent sent without a person's approval.
+	viaAgent = "agent"
 )
 
 // maxResumeAnswer bounds a resume's answer: a form answer is held to

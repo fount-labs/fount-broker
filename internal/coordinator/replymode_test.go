@@ -43,8 +43,8 @@ func TestOldReplySettingsLoadAsWhatTheyDid(t *testing.T) {
 }
 
 // Letting out more needs the disclosure accepted, which is kept with when
-// and where; full without sign-off waits for phase 3; and notify has no
-// sign-off. Each change shows on the thread's header.
+// and where, and notify has no sign-off. Each change shows on the thread's
+// header.
 func TestSetReplyModeAsksForTheDisclosureAndSignOff(t *testing.T) {
 	r := newSendRig(t, modeNotify)
 	th, _ := r.drafted()
@@ -61,9 +61,6 @@ func TestSetReplyModeAsksForTheDisclosureAndSignOff(t *testing.T) {
 		t.Fatalf("a refused change landed: %+v", rs)
 	}
 	full.AcceptDisclosure = true
-	if res := set("op_2", replyModeArgs{Mode: modeFull, AcceptDisclosure: true}); res.OK || res.Code != CodeSignOffRequired {
-		t.Fatalf("full without sign-off: %+v", res)
-	}
 	if res := set("op_3", full); !res.OK {
 		t.Fatalf("full: %+v", res)
 	}
@@ -72,6 +69,19 @@ func TestSetReplyModeAsksForTheDisclosureAndSignOff(t *testing.T) {
 		t.Fatalf("on full: %+v", rs)
 	}
 	if h, _ := r.c.thread(anyDevice, r.w.ID, th.ID); h.header().ReplyMode != modeFull || !h.header().SignOff {
+		t.Fatalf("the header: %+v", h.header())
+	}
+	// Dropping sign-off lets out more again.
+	if res := set("op_5", replyModeArgs{Mode: modeFull}); res.OK || res.Code != CodeNeedsDisclosure {
+		t.Fatalf("full without sign-off, without the disclosure: %+v", res)
+	}
+	if res := set("op_6", replyModeArgs{Mode: modeFull, AcceptDisclosure: true}); !res.OK {
+		t.Fatalf("full without sign-off: %+v", res)
+	}
+	if rs := r.replySettings(); rs.Mode != modeFull || rs.SignOff || rs.Lowered != 0 {
+		t.Fatalf("without sign-off: %+v", rs)
+	}
+	if h, _ := r.c.thread(anyDevice, r.w.ID, th.ID); h.header().ReplyMode != modeFull || h.header().SignOff {
 		t.Fatalf("the header: %+v", h.header())
 	}
 	if res := set("op_4", replyModeArgs{Mode: modeNotify, SignOff: true}); !res.OK {

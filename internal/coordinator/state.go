@@ -114,6 +114,9 @@ type Job struct {
 	// Dropped what the runner wrote where a job may not.
 	Kept    int `json:"kept,omitempty"`
 	Dropped int `json:"dropped,omitempty"`
+	// Scoped says the job was given only its thread and the worker's Files
+	// (jobScopeOf); jobs/<id>/given.json says what it was given.
+	Scoped bool `json:"scoped,omitempty"`
 	// Steps is what each sandbox the job ran took: the index step, if it ran,
 	// then the agent. It sizes the pool (m4-cloud-runners.md §5.2a).
 	Steps []StepUsage `json:"steps,omitempty"`

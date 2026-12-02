@@ -23,7 +23,9 @@ import (
 // with signOff saying a reviewer approves each reply first. Every thread on
 // the worker uses it. Notices (decision 8) follow it: under notify each
 // reviewer hears what's waiting without content; under full they get the
-// draft itself, which they can approve by replying (sendapproval.go).
+// draft itself, which they can approve by replying (sendapproval.go). Under
+// full without sign-off the agent sends it itself (agentSend), unless a
+// check holds it for sign-off, with the reason on the draft.
 
 const (
 	entryDraft = "draft"
@@ -95,6 +97,11 @@ type draftEntry struct {
 	// was pending: its approval emails no longer send it (2026-11-25
 	// re-review, N6). It can still be approved in Fount.
 	SupersededBy string `json:"supersededBy,omitempty"`
+	// ByAgent says the agent sent it without a person's approval, on a
+	// worker on full without sign-off. Held is why such a worker's draft
+	// waits for sign-off instead (holdReason).
+	ByAgent bool   `json:"byAgent,omitempty"`
+	Held    string `json:"held,omitempty"`
 }
 
 type decidedBy struct {
@@ -167,14 +174,10 @@ func (rs *replySettings) rank() int {
 
 // set moves rs to mode and signOff at the next revision, or says why not.
 // Letting out more needs the disclosure accepted on device, which is kept;
-// letting out less marks the revision Lowered. Email without sign-off waits
-// for phase 3 (docs/plans/one-reply-mode.md in the Fount repo).
+// letting out less marks the revision Lowered.
 func (rs *replySettings) set(mode string, signOff, acceptDisclosure bool, device string, now time.Time) OpCode {
 	if mode != modeFull {
 		signOff = false
-	}
-	if mode == modeFull && !signOff {
-		return CodeSignOffRequired
 	}
 	was, next := rs.rank(), replyRank(mode, signOff)
 	if next > was && !acceptDisclosure {
@@ -350,6 +353,10 @@ func (c *Coordinator) makeDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *repl
 		AgentText: strings.TrimSpace(turn.Text), Text: strings.TrimSpace(turn.Text),
 	}
 	th.replyTo(d, domainOf(mb.Address))
+	if rs.Mode == modeFull && !rs.SignOff {
+		d.Held = holdReason(t, th, s, turn.JobID, d.To)
+		d.ByAgent = d.Held == ""
+	}
 	d.Files = slices.Clone(turn.Outputs)
 	if len(d.Files) > 0 {
 		sources := map[string]outboxSource{}
@@ -385,7 +392,65 @@ func (c *Coordinator) makeDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *repl
 		return false, err
 	}
 	th.supersede(t, id)
+	if d.ByAgent {
+		return true, c.agentSend(t, th, th.entry(id), rev, now)
+	}
 	return true, c.draftNotice(t, th, mb, rs, id, d, now)
+}
+
+// Why a reply on a worker on full without sign-off waits for sign-off
+// (permissions.md §5, "When a reply without sign-off is held").
+const (
+	// heldUnscoped: the job was given more than its thread and the
+	// worker's Files, as a job that started before the setting was.
+	heldUnscoped = "unscoped"
+	// heldFromApp: the turn was asked for in Fount, so whoever asked
+	// reviews it there.
+	heldFromApp = "from_app"
+	heldPaused  = "paused"
+	// heldRecipient: a recipient isn't a requester whose mail runs by
+	// itself, or the edge hasn't taken the requester list yet.
+	heldRecipient = "recipient"
+)
+
+// holdReason is why jobID's reply to to can't go without sign-off, or "".
+func holdReason(t *Tree, th *threadRecord, s *MailSettings, jobID string, to []string) string {
+	switch {
+	case !ranScoped(t, jobID):
+		return heldUnscoped
+	case th.requesterOf(jobID) == "":
+		return heldFromApp
+	case s.Paused:
+		return heldPaused
+	case s.RoutingUnsent:
+		return heldRecipient
+	}
+	for _, a := range to {
+		if req := s.requester(a); req == nil || !req.AutoRun {
+			return heldRecipient
+		}
+	}
+	return ""
+}
+
+// agentSend sends e's draft as the agent, with no person's approval: its
+// bytes, built ByAgent, carry the footer saying no person reviewed it, and
+// its record is marked as the agent's, which its seal binds.
+func (c *Coordinator) agentSend(t *Tree, th *threadRecord, e *threadEntry, rev uint64, now time.Time) error {
+	d := e.Draft
+	r, err := loadSend(t, d.SendID)
+	if err != nil {
+		return err
+	}
+	if r.State != sendDraft {
+		return nil
+	}
+	r.Agent = true
+	if err := c.startSending(t, th.WorkerID, r, now); err != nil {
+		return err
+	}
+	d.State, d.Send, e.Rev = draftSent, r.view(), rev
+	return writeReplyFolder(t, th, d, now)
 }
 
 // buildDraft builds d's bytes at its draft_rev and attempt, and stages the
@@ -416,7 +481,7 @@ func (c *Coordinator) buildDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *rep
 		ID: c.sendID(th.WorkerID, parts...), Kind: sendKindReply, ThreadID: th.ID, DraftID: draftID,
 		DraftRev: d.DraftRev, Attempt: attempt, State: sendDraft, To: d.To,
 	}
-	text := renderBody(d.Text, names, footer(rs.firm(mb), true))
+	text := renderBody(d.Text, names, footer(rs.firm(mb), !d.ByAgent))
 	raw, err := c.buildOut(t, th, mb, r, parts, d.Subject, d.InReplyTo, d.References, text, files, now)
 	if err != nil {
 		return err
@@ -574,6 +639,9 @@ type draftView struct {
 	// Edits are the members' saves of its files (draftfiles.go), oldest
 	// first.
 	Edits []editView `json:"edits,omitempty"`
+	// Held is why a draft on a worker on full without sign-off waits for
+	// sign-off (holdReason).
+	Held string `json:"held,omitempty"`
 }
 
 type approvalView struct {
@@ -603,7 +671,7 @@ func draftViews(head entryHead, th *threadRecord, e threadEntry) []DisplayEntry 
 	v := draftView{
 		entryHead: head, Content: d.Content, State: d.State, DraftRev: d.DraftRev, To: d.To, Subject: d.Subject,
 		Text: d.Text, JobID: e.JobID, QuestionID: d.QuestionID, Hash: d.Hash, MessageID: d.MessageID,
-		FileHashes: d.FileHashes, Claim: d.Claim,
+		FileHashes: d.FileHashes, Claim: d.Claim, Held: d.Held,
 	}
 	var files []attachmentView
 	for _, p := range d.Files {
@@ -628,6 +696,13 @@ func draftViews(head entryHead, th *threadRecord, e threadEntry) []DisplayEntry 
 	}
 	out := []DisplayEntry{v}
 	switch {
+	case d.ByAgent:
+		a := head
+		a.ID, a.Kind = e.ID+"-approval", "approval"
+		out = append(out, approvalView{entryHead: a, By: "agent", Via: viaAgent, DraftID: e.ID, Outcome: "sent"})
+		m := head
+		m.ID, m.Kind = e.ID+"-sent", "mail-out"
+		out = append(out, mailOutView{entryHead: m, To: d.To, Text: d.Text, Files: files, SentID: d.SendID, Send: d.Send, Folder: sent})
 	case d.Approval != nil:
 		a := head
 		a.ID, a.Kind = e.ID+"-approval", "approval"

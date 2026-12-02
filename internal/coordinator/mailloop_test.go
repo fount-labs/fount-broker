@@ -270,8 +270,12 @@ type mailRunner struct {
 	mu       sync.Mutex
 	prompts  []string
 	messages []string
-	// seen is every file each job's workspace had, by its path there.
-	seen [][]string
+	// seen is every file each job's workspace had, by its path there, and
+	// indexes every file its index folder had; sessions is each job's
+	// session.
+	seen     [][]string
+	indexes  [][]string
+	sessions []string
 	// events is what each agent job prints: a turn summary, say.
 	events []byte
 	// resumes is each agent job's resume, nil for a fresh turn.
@@ -303,6 +307,15 @@ func (r *mailRunner) Run(_ context.Context, _, _ string, job JobDirs) (RunResult
 		return nil
 	})
 	r.seen = append(r.seen, seen)
+	var index []string
+	filepath.WalkDir(job.Index, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			rel, _ := filepath.Rel(job.Index, p)
+			index = append(index, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	r.indexes, r.sessions = append(r.indexes, index), append(r.sessions, rj.SessionID)
 	events, act := r.events, r.act
 	r.mu.Unlock()
 	if act != nil {

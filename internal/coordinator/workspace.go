@@ -1,6 +1,7 @@
 package coordinator
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -8,7 +9,9 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 )
@@ -43,9 +46,59 @@ const (
 	dirScratch = "scratch/"
 )
 
+// A scope is the part of a worker's tree one job is given (docs/plans/
+// one-reply-mode.md phase 3 in the Fount repo): a job on a worker that
+// replies without sign-off reads only its own thread, the worker's Files,
+// instructions and memory, and its own session. The job has no route back
+// for files, and its scripts can read all of the workspace and the index, so
+// what materialize packs is everything it can read. Nil is the whole tree.
+type jobScope struct {
+	// threadID is the job's thread; thread its folder in the worker root,
+	// threads/<folder>/, and session its session id.
+	threadID string
+	thread   string
+	session  string
+}
+
+// The root files every job reads: the worker's purpose and memory, which
+// people wrote, and the Files a person added or accepted for every job.
+var scopedRoot = []string{prefixRoot + "instructions.md", prefixRoot + "memory.md"}
+
+func (sc *jobScope) root(p string) bool {
+	return slices.Contains(scopedRoot, p) || strings.HasPrefix(p, prefixRoot+dirFiles) ||
+		(sc.thread != "" && strings.HasPrefix(p, prefixRoot+sc.thread))
+}
+
+// fount is the session's own files under .fount/conversations/: its
+// transcript, its saved waits (runtime/) and its grants (grants/). Subagent
+// sessions aren't named by their parent, so a scoped job is given none.
+func (sc *jobScope) fount(p string) bool {
+	rel, ok := strings.CutPrefix(p, prefixFount+"conversations/")
+	if !ok || sc.session == "" {
+		return false
+	}
+	dir, file := path.Split(rel)
+	return file == sc.session+".json" && (dir == "" || dir == "runtime/" || dir == "grants/")
+}
+
+// index is a page-cache entry of a file the job is given: the cache is keyed
+// by the file's SHA-256, as the tree's hashes are. The kept full index isn't
+// given, so the runner, finding no manifest, builds one over what it has.
+func (sc *jobScope) index(p string, hashes map[string]bool) bool {
+	name, ok := strings.CutPrefix(p, prefixIndex+"pages/")
+	key, _, _ := strings.Cut(name, ".")
+	return ok && !strings.Contains(name, "/") && hashes[key]
+}
+
 // materialize writes a worker's tree into a job's folders and returns the hash of
 // each root file it wrote, so collect can tell what the job changed.
 func materialize(t *Tree, dirs JobDirs) (map[string]string, error) {
+	return materializeScoped(t, dirs, nil)
+}
+
+// materializeScoped is materialize of what scope gives, or of the whole tree
+// when scope is nil.
+func materializeScoped(t *Tree, dirs JobDirs, scope *jobScope) (map[string]string, error) {
 	given := map[string]string{}
 	for _, d := range []string{dirs.Workspace, dirs.Index, dirs.Data} {
 		if err := os.MkdirAll(d, dirMode); err != nil {
@@ -62,19 +115,30 @@ func materialize(t *Tree, dirs JobDirs) (map[string]string, error) {
 		}
 		return writeInto(dir, rel, data)
 	}
+	hashes := map[string]bool{}
 	for _, p := range t.List(prefixRoot) {
+		if scope != nil && !scope.root(p) {
+			continue
+		}
 		rel := strings.TrimPrefix(p, prefixRoot)
 		if err := place(p, dirs.Workspace, rel); err != nil {
 			return nil, err
 		}
 		given[rel], _ = t.Hash(p)
+		hashes[given[rel]] = true
 	}
 	for _, p := range t.List(prefixFount) {
+		if scope != nil && !scope.fount(p) {
+			continue
+		}
 		if err := place(p, filepath.Join(dirs.Workspace, fountDir), strings.TrimPrefix(p, prefixFount)); err != nil {
 			return nil, err
 		}
 	}
 	for _, p := range t.List(prefixIndex) {
+		if scope != nil && !scope.index(p, hashes) {
+			continue
+		}
 		if err := place(p, dirs.Index, strings.TrimPrefix(p, prefixIndex)); err != nil {
 			return nil, err
 		}
@@ -90,9 +154,13 @@ func materialize(t *Tree, dirs JobDirs) (map[string]string, error) {
 // writeListings writes threads/index.md and each thread's thread.md into an
 // agent job's workspace, from the thread records, and adds them to given.
 // They are never kept, so they can't go stale; a change a job makes to them
-// is dropped as any input's is.
-func writeListings(t *Tree, workspace string, given map[string]string) error {
-	for rel, data := range threadListings(t) {
+// is dropped as any input's is. A scoped job's list only its own thread.
+func writeListings(t *Tree, workspace string, given map[string]string, scope *jobScope) error {
+	only := ""
+	if scope != nil {
+		only = cmp.Or(scope.threadID, "-")
+	}
+	for rel, data := range threadListings(t, only) {
 		if err := writeInto(workspace, rel, data); err != nil {
 			return err
 		}
@@ -317,4 +385,46 @@ func readRegular(path string) ([]byte, error) {
 func hashOf(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
+}
+
+// givenRecord is jobs/<id>/given.json: whether the job was scoped and each
+// worker-root file it was given, by path, with its hash.
+type givenRecord struct {
+	Scoped bool              `json:"scoped"`
+	Given  map[string]string `json:"given"`
+}
+
+func givenPath(jobID string) string { return prefixJobs + jobID + "/given.json" }
+
+// jobScopeOf is the scope of a job on threadID: nil, the whole worker,
+// unless the worker replies by email without sign-off, when it is the
+// thread's (docs/plans/one-reply-mode.md phase 3).
+func jobScopeOf(t *Tree, threadID string) (*jobScope, error) {
+	rs, err := loadReplySettings(t)
+	if err != nil {
+		return nil, err
+	}
+	if rs.Mode != modeFull || rs.SignOff {
+		return nil, nil
+	}
+	sc := &jobScope{threadID: threadID}
+	if threadID == "" {
+		return sc, nil
+	}
+	th, err := loadThread(t, threadID)
+	if err != nil {
+		return nil, err
+	}
+	if th.Folder != "" {
+		sc.thread = th.rootThreadDir()
+	}
+	sc.session = th.SessionID
+	return sc, nil
+}
+
+// ranScoped says jobID's job was given only its scope.
+func ranScoped(t *Tree, jobID string) bool {
+	var g givenRecord
+	ok, err := readJSON(t, givenPath(jobID), &g)
+	return ok && err == nil && g.Scoped
 }
