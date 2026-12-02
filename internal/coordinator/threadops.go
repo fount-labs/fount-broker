@@ -120,8 +120,7 @@ var unsupportedThreadOps = map[string]string{
 }
 
 var unsupportedWorkerOps = map[string]string{
-	"removeRequester":  "the worker's requesters, moved in with worker.json",
-	"setRequesterMode": "the worker's requesters, moved in with worker.json",
+	"removeRequester": "the worker's requesters, moved in with worker.json",
 }
 
 // noteArgs are sendNote's and startThread's. files is accepted and, as on
@@ -557,8 +556,8 @@ func (c *Coordinator) applyWorkerOp(device, workerID string, env workerOpEnvelop
 	if isMailWorkerOp(env.Kind) {
 		return c.applyMailWorkerOp(device, workerID, env)
 	}
-	if env.Kind == "setDefaultMode" {
-		return c.applyDefaultMode(device, workerID, env)
+	if env.Kind == "setReplyMode" {
+		return c.applyReplyMode(device, workerID, env)
 	}
 	args, hash, err := parseWorkerOp(env)
 	if err != nil {
@@ -670,8 +669,10 @@ func (c *Coordinator) thread(device, workerID, threadID string) (*threadRecord, 
 		if th, err = loadThread(t, threadID); err != nil {
 			return err
 		}
-		_, err = c.follow(t, th)
-		return err
+		if _, err = c.follow(t, th); err != nil {
+			return err
+		}
+		return th.withReply(t)
 	})
 	return th, err
 }

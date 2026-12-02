@@ -254,28 +254,33 @@ func TestAQuestionIsForwardedToARequesterOnTheThread(t *testing.T) {
 	if err := c.SetMailbox(w.ID, newMailbox(t, testWorkerAddr), []Requester{{Address: "lee@client.example"}}); err != nil {
 		t.Fatal(err)
 	}
-	// Lee is on the thread, which is on Full: the question was already emailed.
-	err := c.change(w.ID, anyDevice, func(tr *Tree) error {
-		th, err := loadThread(tr, th.ID)
+	// Lee is on the thread, the worker is on full, and the question was
+	// emailed to Lee: it isn't forwarded as well.
+	setEmailed := func(emailed *questionEmail) {
+		t.Helper()
+		err := c.change(w.ID, anyDevice, func(tr *Tree) error {
+			th, err := loadThread(tr, th.ID)
+			if err != nil {
+				return err
+			}
+			th.Participants = []string{"lee@client.example"}
+			th.entry(q.ID).Emailed = emailed
+			if err := saveThread(tr, th); err != nil {
+				return err
+			}
+			return writeJSON(tr, replySettingsPath, &replySettings{V: replySettingsV, Mode: modeFull, SignOff: true, Revision: 1})
+		})
 		if err != nil {
-			return err
+			t.Fatal(err)
 		}
-		th.Participants, th.ReplyMode = []string{"lee@client.example"}, modeFull
-		if err := saveThread(tr, th); err != nil {
-			return err
-		}
-		return writeJSON(tr, replySettingsPath, &replySettings{Mode: modeFull})
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
-	if res := threadOp(t, c, w, th.ID, "op_full", th.Revision, "forwardQuestion", forward); res.Code != CodeNotNotify {
-		t.Fatalf("forward on Full: %+v", res)
-	}
+	setEmailed(&questionEmail{To: "lee@client.example", At: time.Now(), SendID: "snd_q"})
 	th = readThread(t, c, w, th.ID)
-	if res := threadOp(t, c, w, th.ID, "op_notify", th.Revision, "setThreadReplyMode", map[string]string{"mode": modeNotify}); !res.OK {
-		t.Fatalf("setThreadReplyMode: %+v", res)
+	if res := threadOp(t, c, w, th.ID, "op_full", th.Revision, "forwardQuestion", forward); res.Code != CodeNotNotify {
+		t.Fatalf("forward an emailed question: %+v", res)
 	}
+	// One that stayed in Fount is forwarded, on full too.
+	setEmailed(nil)
 	th = readThread(t, c, w, th.ID)
 	res := threadOp(t, c, w, th.ID, "op_f2", th.Revision, "forwardQuestion", forward)
 	if !res.OK || len(res.EntryIDs) != 1 {

@@ -25,12 +25,12 @@ import (
 //     In-Reply-To, in References that name no other live approval email of
 //     the thread's (answeredAsk), and a DKIM signature aligned with its From
 //     covers both;
-//   - the thread's mode now is no lower than when the approval email went
-//     (Notify on a Full-for-the-owner thread with others on it): lowering
-//     it stops the email from sending;
-//   - it is from the reviewer the approval email went to, whose own mode is
-//     Full, and who still reviews the worker: the owner, or a member of its
-//     team who reaches it (reviewers.go), as a device's approval must be;
+//   - the worker is still on full, and its reply settings weren't lowered
+//     since the approval email went (replySettings.Lowered): lowering them
+//     stops the email from sending;
+//   - it is from the reviewer the approval email went to, who still reviews
+//     the worker: the owner, or a member of its team who reaches it
+//     (reviewers.go), as a device's approval must be;
 //   - intake read the owner's words above the quote as "yes" (or the like);
 //   - the token wasn't used, hasn't expired, and the draft is still pending at
 //     that draft_rev with the same binding, with no newer draft, no email
@@ -62,9 +62,10 @@ type approvalAsk struct {
 	// NEW_MAIL_SINCE and PARTICIPANTS_CHANGED refuse a device's approval.
 	// Zero, from before it was kept, is before everything.
 	Since uint64 `json:"since,omitempty"`
-	// ThreadMode is the thread's reply mode when the email went. Empty, from
-	// before it was kept, is Full.
-	ThreadMode string `json:"threadMode,omitempty"`
+	// Reply is the worker's reply settings' revision when the email went:
+	// one Lowered since refuses it. Zero, from before it was kept, is before
+	// everything.
+	Reply uint64 `json:"reply,omitempty"`
 	// UsedBy is the edge id of the reply that used it.
 	UsedBy string `json:"usedBy,omitempty"`
 }
@@ -73,7 +74,7 @@ func (c *Coordinator) approvalToken(workerID, threadID, draftID string, a *appro
 	return c.derivedPart(approvalIDInfo, workerID, threadID, draftID, fmt.Sprint(a.DraftRev), a.Binding, a.To, fmt.Sprint(a.ExpiresAt.Unix()))
 }
 
-// askApproval sends a reviewer on Full, to, the draft with an approval
+// askApproval sends a reviewer, to, on a worker on full the draft with an approval
 // token: the owner's is the draft's Ask, every other reviewer's one of its
 // Asks. requester says to's other replies start work; a member who isn't
 // one is told theirs wait.
@@ -97,7 +98,7 @@ func (c *Coordinator) askApproval(t *Tree, th *threadRecord, mb *Mailbox, rs *re
 	if err != nil {
 		return err
 	}
-	ask := &approvalAsk{DraftRev: d.DraftRev, Binding: d.Binding, To: strings.ToLower(to), ExpiresAt: now.Add(approvalLifetime).Truncate(time.Second), SendID: id, Since: th.Revision, ThreadMode: th.replyMode()}
+	ask := &approvalAsk{DraftRev: d.DraftRev, Binding: d.Binding, To: strings.ToLower(to), ExpiresAt: now.Add(approvalLifetime).Truncate(time.Second), SendID: id, Since: th.Revision, Reply: rs.Revision}
 	var names []string
 	for _, p := range d.Files {
 		names = append(names, path.Base(p))
@@ -377,10 +378,10 @@ func emailApprovalRefused(th *threadRecord, e *threadEntry, ask *approvalAsk, rs
 		return "this approval expired"
 	case dkim == "" || !strings.EqualFold(dkim, domainOf(sender)) || !threadHeadersCovered(check):
 		return "the reply isn't signed by its sender's domain"
-	case modeRank(th.replyMode()) < modeRank(cmp.Or(ask.ThreadMode, modeFull)):
-		return "the thread's reply mode was lowered since the approval email"
-	case rs.modeOf(sender) != modeFull:
-		return "approval by email needs Full"
+	case rs.Mode != modeFull:
+		return "approval by email needs replies by email"
+	case ask.Reply < rs.Lowered:
+		return "the email agent's replies were changed since the approval email"
 	case d.State != draftPending:
 		return "the draft was already sent or discarded"
 	case d.SupersededBy != "":

@@ -109,7 +109,7 @@ func TestTheOutboxIsTheReplysFiles(t *testing.T) {
 		t.Fatalf("the sent email's view: %+v", out2)
 	}
 	// The next job's thread.md lists the reply.
-	listing := string(threadListings(mustTree(t, r.c, r.w.ID))["threads/1 Q3 close/thread.md"])
+	listing := string(threadListings(mustTree(t, r.c, r.w.ID), "")["threads/1 Q3 close/thread.md"])
 	if !strings.Contains(listing, "`"+reply+"/`: reply to dana@example.com") || !strings.Contains(listing, ", 3 attachments") {
 		t.Fatalf("thread.md:\n%s", listing)
 	}

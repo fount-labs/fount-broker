@@ -177,7 +177,8 @@ func fileHashes(t *Tree, paths []string) (map[string]string, error) {
 	return out, nil
 }
 
-// signoffDir keeps the sign-off record of each sent reply, by send id.
+// signoffDir keeps the sign-off record of each reply a person approved, by
+// send id. A reply the agent sent without sign-off has none.
 const signoffDir = prefixMailRecord + "signoff/"
 
 // signoff is the record a firm keeps for its files (decision 27): who asked,

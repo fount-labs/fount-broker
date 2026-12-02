@@ -43,6 +43,9 @@ const (
 	sendKindReply  = "reply"
 	sendKindNotice = "notice"
 	sendKindAck    = "ack"
+	// sendKindQuestion is a job's question emailed to its requester
+	// (questionmail.go).
+	sendKindQuestion = "question"
 	// sendKindInvite is a team invite (teaminvite.go), posted on the edge's
 	// coordinator route rather than /send.
 	sendKindInvite = "invite"
@@ -96,7 +99,10 @@ type sendRecord struct {
 	// Approval is who approved a reply; Seal is the coordinator's MAC over
 	// the record's identity, hash and approval, which the driver checks
 	// before it posts.
-	Approval *approval    `json:"approval,omitempty"`
+	Approval *approval `json:"approval,omitempty"`
+	// Agent says the agent sent a reply without a person's approval, on a
+	// worker on full without sign-off (draft.go agentSend).
+	Agent    bool         `json:"agent,omitempty"`
 	Seal     string       `json:"seal,omitempty"`
 	Delivery []delivered  `json:"delivery,omitempty"`
 	Error    *sendFailure `json:"error,omitempty"`
@@ -178,6 +184,9 @@ func (c *Coordinator) sealOf(workerID string, r *sendRecord) string {
 	parts := []string{workerID, r.ID, r.Kind, r.ThreadID, r.MessageID, r.Hash}
 	if a := r.Approval; a != nil {
 		parts = append(parts, a.By, a.Via, a.Hash)
+	}
+	if r.Agent {
+		parts = append(parts, viaAgent)
 	}
 	return c.derivedPart(sendSealInfo, parts...)
 }

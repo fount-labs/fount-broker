@@ -128,7 +128,7 @@ func TestThreadListings(t *testing.T) {
 	patel.Messages++
 	saveThread(tr, patel)
 
-	got := threadListings(tr)
+	got := threadListings(tr, "")
 	index := string(got["threads/index.md"])
 	if !strings.Contains(index, "- `1 Patel K-1 missing/`: Patel K-1 missing; jane@example.com; last 2026-11-23\n") || strings.Contains(index, "Ignore") {
 		t.Fatalf("index.md:\n%s", index)
@@ -155,7 +155,7 @@ func TestThreadListings(t *testing.T) {
 	// them is dropped as any input's is.
 	ws := t.TempDir()
 	given := map[string]string{}
-	if err := writeListings(tr, ws, given); err != nil {
+	if err := writeListings(tr, ws, given, nil); err != nil {
 		t.Fatal(err)
 	}
 	if data, err := os.ReadFile(filepath.Join(ws, "threads", "index.md")); err != nil || given["threads/index.md"] != hashOf(data) {

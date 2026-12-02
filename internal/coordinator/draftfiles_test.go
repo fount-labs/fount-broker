@@ -33,9 +33,9 @@ func newDraftFileRig(t *testing.T, mode string) *draftFileRig {
 		t.Fatal(err)
 	}
 	if mode != "" {
-		raw, _ := json.Marshal(defaultModeArgs{Mode: mode, Owner: "dana@example.com", Firm: "Acme"})
-		if res, err := f.c.applyWorkerOp(anyDevice, f.w1.ID, workerOpEnvelope{OpID: "op_mode", Kind: "setDefaultMode", Args: raw}); err != nil || !res.OK {
-			t.Fatalf("setDefaultMode: %+v %v", res, err)
+		raw, _ := json.Marshal(replyArgs(mode, "dana@example.com"))
+		if res, err := f.c.applyWorkerOp(anyDevice, f.w1.ID, workerOpEnvelope{OpID: "op_mode", Kind: "setReplyMode", Args: raw}); err != nil || !res.OK {
+			t.Fatalf("setReplyMode: %+v %v", res, err)
 		}
 	}
 	r := &draftFileRig{f: f, reviewer: f.api(t, f.reviewer, "maria"), admin: f.api(t, f.admin, "dev"), reviewerID: f.reviewer.id(), adminID: f.admin.id()}

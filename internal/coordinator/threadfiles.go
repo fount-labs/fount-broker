@@ -18,10 +18,13 @@ import (
 // threads/ it's data.
 
 // threadListings is index.md and every thread's thread.md, by path in the
-// worker root.
-func threadListings(t *Tree) map[string][]byte {
+// worker root; with only, of that thread alone.
+func threadListings(t *Tree, only string) map[string][]byte {
 	var threads []*threadRecord
 	for _, id := range threadIDs(t) {
+		if only != "" && id != only {
+			continue
+		}
 		th, err := loadThread(t, id)
 		if err != nil || th.Folder == "" {
 			continue

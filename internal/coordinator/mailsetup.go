@@ -63,7 +63,7 @@ type MailSetup struct {
 	Instructions string           `json:"instructions"`
 	// Worker is the creating device's worker.json, kept as it came.
 	Worker json.RawMessage `json:"worker"`
-	// Reply is setDefaultMode's args, without a base revision: chosen when
+	// Reply is setReplyMode's args, without a base revision: chosen when
 	// the worker is made, with nothing preselected (decision 7).
 	Reply SetupReply `json:"reply"`
 	// AutoRun turns the worker's automatic runs on from now.
@@ -84,12 +84,15 @@ type SetupRequester struct {
 	AutoRun    bool   `json:"autoRun"`
 }
 
-// SetupReply is the worker's reply mode: notify, full or full_owner, the
-// owner (a requester) full_owner puts on Full, and the firm footers name.
+// SetupReply is the worker's reply settings (draft.go): notify, or full
+// with signOff, which needs the disclosure accepted; the owner (a
+// requester) whose address notices go to first; and the firm footers name.
 type SetupReply struct {
-	Mode  string `json:"mode"`
-	Owner string `json:"owner,omitempty"`
-	Firm  string `json:"firm,omitempty"`
+	Mode             string `json:"mode"`
+	SignOff          bool   `json:"signOff"`
+	Owner            string `json:"owner,omitempty"`
+	Firm             string `json:"firm,omitempty"`
+	AcceptDisclosure bool   `json:"acceptDisclosure,omitempty"`
 }
 
 // mailSetupBody is PUT /v1/workers/{id}/mail's body.
@@ -170,8 +173,11 @@ func (s *MailSetup) check() error {
 		return fmt.Errorf("%w: worker.json is %s's, not %s's", ErrInvalid, named.Address, s.Mailbox.Address)
 	}
 	r := &s.Reply
-	if r.Mode != modeNotify && r.Mode != modeFull && r.Mode != modeFullOwner {
-		return fmt.Errorf("%w: the reply mode is notify, full or full_owner", ErrInvalid)
+	if r.Mode != modeNotify && r.Mode != modeFull {
+		return fmt.Errorf("%w: the reply mode is notify or full", ErrInvalid)
+	}
+	if code := (&replySettings{V: replySettingsV, Mode: modeNotify}).set(r.Mode, r.SignOff, r.AcceptDisclosure, "", time.Time{}); code != "" {
+		return fmt.Errorf("%w: %s", ErrInvalid, opMessages[code])
 	}
 	r.Firm = strings.Join(strings.Fields(r.Firm), " ")
 	if len([]rune(r.Firm)) > maxFirmChars {
@@ -186,9 +192,6 @@ func (s *MailSetup) check() error {
 			return fmt.Errorf("%w: the owner %s isn't a requester", ErrInvalid, owner)
 		}
 		r.Owner = owner
-	}
-	if r.Mode == modeFullOwner && r.Owner == "" {
-		return fmt.Errorf("%w: full_owner needs the owner's address", ErrInvalid)
 	}
 	return nil
 }
@@ -267,7 +270,7 @@ func (c *Coordinator) SetUpMail(device, workerID string, sealed []byte) error {
 		case !errors.Is(err, ErrNoMailbox):
 			return err
 		}
-		return writeMailSetup(t, s, time.Now().UTC())
+		return writeMailSetup(t, s, device, time.Now().UTC())
 	})
 	if err != nil {
 		return err
@@ -288,8 +291,9 @@ func (c *Coordinator) SetUpMail(device, workerID string, sealed []byte) error {
 	return nil
 }
 
-// writeMailSetup stages a setup on a worker with no mailbox yet.
-func writeMailSetup(t *Tree, s *MailSetup, now time.Time) error {
+// writeMailSetup stages a setup on a worker with no mailbox yet, made on
+// device.
+func writeMailSetup(t *Tree, s *MailSetup, device string, now time.Time) error {
 	if err := writeJSON(t, mailboxPath, s.Mailbox); err != nil {
 		return err
 	}
@@ -319,8 +323,10 @@ func writeMailSetup(t *Tree, s *MailSetup, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	rs.Mode, rs.Owner, rs.Firm = s.Reply.Mode, s.Reply.Owner, s.Reply.Firm
-	rs.Revision++
+	if code := rs.set(s.Reply.Mode, s.Reply.SignOff, s.Reply.AcceptDisclosure, device, now); code != "" {
+		return fmt.Errorf("%w: %s", ErrInvalid, opMessages[code])
+	}
+	rs.Owner, rs.Firm = s.Reply.Owner, s.Reply.Firm
 	if err := writeJSON(t, replySettingsPath, rs); err != nil {
 		return err
 	}
