@@ -149,6 +149,12 @@ type threadEntry struct {
 	// Once settled, how (question.go); Forward once forwarded.
 	Answer  *questionAnswer  `json:"answer,omitempty"`
 	Forward *questionForward `json:"forward,omitempty"`
+	// AskedOf is the requester whose email started the work that asked it;
+	// Emailed once it was emailed to them, and InFount once it was decided
+	// it waits in Fount instead (questionmail.go). It is decided once.
+	AskedOf string         `json:"askedOf,omitempty"`
+	Emailed *questionEmail `json:"emailed,omitempty"`
+	InFount bool           `json:"inFount,omitempty"`
 	// A received email's.
 	Mail *mailEntry `json:"mail,omitempty"`
 	// A draft reply's (draft.go); its job is JobID.
@@ -318,7 +324,7 @@ func (th *threadRecord) endTurn(e *threadEntry, f jobFiles, rev uint64, now time
 	}
 	e.Text, e.Steps = f.turn.Text, f.turn.Steps
 	if q := f.turn.Question; q != nil {
-		_, err := th.push(rev, now, threadEntry{Kind: entryQuestion, JobID: e.JobID, State: questionOpen, WaitID: q.WaitID, Text: q.Text, Detail: q.Detail})
+		_, err := th.push(rev, now, threadEntry{Kind: entryQuestion, JobID: e.JobID, State: questionOpen, WaitID: q.WaitID, Text: q.Text, Detail: q.Detail, AskedOf: th.requesterOf(e.JobID)})
 		return err
 	}
 	return nil

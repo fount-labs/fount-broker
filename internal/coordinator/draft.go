@@ -310,15 +310,11 @@ func (c *Coordinator) afterFollow(t *Tree, th *threadRecord, now time.Time) (boo
 			}
 		}
 	}
-	if len(th.Participants) > 0 {
-		for _, e := range th.Entries {
-			if e.Kind == entryQuestion && e.State == questionOpen {
-				if err := c.problemNotice(t, th.WorkerID, th.ID, noticeQuestion, e.ID, now); err != nil {
-					return false, err
-				}
-			}
-		}
+	asked, err := c.askQuestions(t, th, mb, rs, s, rev, now)
+	if err != nil {
+		return false, err
 	}
+	changed = changed || asked
 	if changed {
 		th.finish(rev, now)
 	}

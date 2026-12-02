@@ -40,7 +40,7 @@ func init() {
 		CodeQuestionClosed:   "This question was closed when the job stopped.",
 		CodeQuestionChanged:  "This question changed since you saw it. Look again, then try.",
 		CodeAlreadyForwarded: "This question is already forwarded. Send or discard that draft.",
-		CodeNotNotify:        "This thread is on Full, so the question was already emailed.",
+		CodeNotNotify:        "This question was already emailed to the person who asked.",
 	})
 }
 
@@ -294,7 +294,8 @@ func (c *Coordinator) resumeJob(th *threadRecord, q *threadEntry, payload json.R
 
 // forwardQuestion is Desktop's forward_question: the question goes to a
 // requester on the thread as a draft, which is sent only once approved.
-// It's refused on a worker on full, where questions go by email. The draft is questionDraft's (draftquestion.go).
+// It's refused once the question was emailed to its requester (questionmail.go); one that stayed in
+// Fount can be forwarded on any worker. The draft is questionDraft's (draftquestion.go).
 func (c *Coordinator) forwardQuestion(t *Tree, th *threadRecord, q *threadEntry, device, to string, rev uint64, now time.Time) ([]string, error) {
 	if q.Forward != nil {
 		return nil, refusal{code: CodeAlreadyForwarded}
@@ -310,11 +311,7 @@ func (c *Coordinator) forwardQuestion(t *Tree, th *threadRecord, q *threadEntry,
 	if !allowed {
 		return nil, refusal{code: CodeRecipientNotAllowed, detail: map[string]string{"to": to}}
 	}
-	rs, err := loadReplySettings(t)
-	if err != nil {
-		return nil, err
-	}
-	if rs.Mode == modeFull {
+	if q.Emailed != nil {
 		return nil, refusal{code: CodeNotNotify}
 	}
 	draft, err := c.questionDraft(t, th, q, to, rev, now)
@@ -405,6 +402,10 @@ type questionView struct {
 	// it is sent as. Desktop shows that draft as its own entry.
 	Forwarded string `json:"forwarded,omitempty"`
 	DraftID   string `json:"draftId,omitempty"`
+	// AskedOf is the requester the question is for, and Emailed says it was
+	// emailed to them.
+	AskedOf string `json:"askedOf,omitempty"`
+	Emailed bool   `json:"emailed,omitempty"`
 }
 
 // questionAnswerView is Desktop's QuestionAnswerView. By is "You" for an
@@ -422,7 +423,7 @@ type questionAnswerView struct {
 }
 
 func questionIn(head entryHead, e threadEntry) questionView {
-	v := questionView{entryHead: head, WaitID: e.WaitID, State: e.State, Question: e.Text, Detail: e.Detail}
+	v := questionView{entryHead: head, WaitID: e.WaitID, State: e.State, Question: e.Text, Detail: e.Detail, AskedOf: e.AskedOf, Emailed: e.Emailed != nil}
 	if a := e.Answer; a != nil {
 		by := "You"
 		if a.Via == viaEmail {

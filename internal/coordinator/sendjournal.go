@@ -43,6 +43,9 @@ const (
 	sendKindReply  = "reply"
 	sendKindNotice = "notice"
 	sendKindAck    = "ack"
+	// sendKindQuestion is a job's question emailed to its requester
+	// (questionmail.go).
+	sendKindQuestion = "question"
 	// sendKindInvite is a team invite (teaminvite.go), posted on the edge's
 	// coordinator route rather than /send.
 	sendKindInvite = "invite"
