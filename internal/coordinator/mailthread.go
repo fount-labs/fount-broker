@@ -21,7 +21,12 @@ type mailEntry struct {
 	SenderName string `json:"senderName,omitempty"`
 	// Signed is the aligned DKIM domain the edge found, or empty; CheckError
 	// says the edge couldn't check the sender at all.
-	Signed     string `json:"signed,omitempty"`
+	Signed string `json:"signed,omitempty"`
+	// Signer is the domain confirming this email as its sender's records
+	// (decide.SignerDomain): Signed, else a usable signature's that isn't
+	// aligned, such as a gappssmtp.com one. Empty when nothing usable
+	// signed it, and on entries from before it was kept.
+	Signer     string `json:"signer,omitempty"`
 	CheckError bool   `json:"checkError,omitempty"`
 	// Verdict and Reason are message-format.md §6.3's, as decide words them.
 	Verdict string `json:"verdict"`

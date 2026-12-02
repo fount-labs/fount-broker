@@ -87,8 +87,6 @@ var opRoles = map[string]Role{
 	"setAutoRun":      RoleAdmin,
 	"setAcknowledge":  RoleAdmin,
 	"setPaused":       RoleAdmin,
-	"pairingStart":    RoleAdmin,
-	"pairingConfirm":  RoleAdmin,
 	"routingSaved":    RoleAdmin,
 
 	"PUT /workers/{id}/threads/{tid}/drafts/{draft}/files/{path...}": RoleReviewer,

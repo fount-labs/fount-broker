@@ -160,6 +160,10 @@ type email struct {
 	references string
 	messageID  string // with its angle brackets; none when empty
 	sigHash    string // the aligned signature's hash; random when empty
+	// signer signs it as another domain than the From's, as Google
+	// Workspace without its own DKIM does (a gappssmtp.com d=): the
+	// signature isn't aligned, and covers the worker's address.
+	signer     string
 	unsigned   bool
 	bounce     bool // no envelope sender
 	receivedAt time.Time
@@ -195,14 +199,20 @@ func (f *fakeMailEdge) deliver(mb Mailbox, e email) string {
 	dkim := []any{map[string]any{"domain": domain, "selector": "s", "algorithm": "ed25519-sha256", "result": "pass",
 		"key_bits": 256, "headers": []string{"from", "to", "date", "subject", "in-reply-to", "references"}, "body_length": false,
 		"testing": false, "covers": true, "hash": hash, "aligned": true}}
-	if e.unsigned {
+	aligned := !e.unsigned
+	switch {
+	case e.unsigned:
 		dkim = []any{}
+	case e.signer != "":
+		sig := dkim[0].(map[string]any)
+		sig["domain"], sig["aligned"] = e.signer, false
+		aligned = false
 	}
 	check, _ := json.Marshal(map[string]any{
 		"v": 1, "checked_by": "edge",
 		"from":    map[string]any{"address": e.from, "domain": domain, "name": "Dana"},
 		"dkim":    dkim,
-		"aligned": !e.unsigned, "recipient_signed": true, "date_skew_seconds": -30,
+		"aligned": aligned, "recipient_signed": aligned, "date_skew_seconds": -30,
 		"headers":    map[string]any{"to": []string{e.to}, "subject": e.subject, "in_reply_to": e.inReplyTo, "references": e.references, "message_id": e.messageID},
 		"raw_sha256": hex.EncodeToString(sum[:]),
 	})
@@ -789,7 +799,7 @@ func TestAStrangersEmailIsHeldUntilRunOnce(t *testing.T) {
 	}
 	s := r.settings(w.ID)
 	q := s.requester("eve@else.example")
-	if q == nil || q.AutoRun || q.DKIMDomain != "else.example" || q.PairedBy != "added" || !s.RoutingUnsent || s.RequestersRev != 2 {
+	if q == nil || !q.AutoRun || q.DKIMDomain != "else.example" || q.PairedBy != "added" || !s.RoutingUnsent || s.RequestersRev != 2 {
 		t.Fatalf("requesters: %+v", s)
 	}
 	th, _ = r.c.thread(anyDevice, w.ID, th.ID)

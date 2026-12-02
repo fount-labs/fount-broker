@@ -64,8 +64,7 @@ func TestMailSettingsOpsNameTheirRevision(t *testing.T) {
 }
 
 // Every mail operation is role-checked against the worker's team log: the
-// requester list, automatic runs, the acknowledgement and pairing are an
-// admin's; running held mail is any reviewer's who reaches the worker.
+// requester list, automatic runs and the acknowledgement are an admin's; running held mail is any reviewer's who reaches the worker.
 func TestMailOpsCheckTheRole(t *testing.T) {
 	f := newTeamFixture(t)
 	if err := f.c.SetMailbox(f.w1.ID, newMailbox(t, testWorkerAddr), nil); err != nil {
@@ -84,8 +83,6 @@ func TestMailOpsCheckTheRole(t *testing.T) {
 		{"setAutoRun", switchArgs{On: true}},
 		{"setAcknowledge", switchArgs{On: true}},
 		{"addRequester", requesterArgs{Address: "lee@client.example"}},
-		{"pairingStart", pairingStartArgs{Requester: "lee@client.example", ExpiresAt: time.Now().Add(time.Hour).UnixMilli()}},
-		{"pairingConfirm", pairingConfirmArgs{MailID: "e_1"}},
 		{"routingSaved", routingSavedArgs{}},
 	} {
 		if code, out := do(t, reviewer, "POST", base+"/ops", op("op_r_"+tc.kind, tc.kind, tc.args)); code != 403 {
@@ -139,87 +136,61 @@ func TestMailOpsCheckTheRole(t *testing.T) {
 	}
 }
 
-func TestPairingByReply(t *testing.T) {
+// A requester typed in is saved with their address's domain and automatic
+// runs: nothing is emailed to them, and their own signed mail runs.
+func TestATypedInRequestersSignedMailRuns(t *testing.T) {
 	r := newMailRig(t, MailConfig{})
 	w, mb := r.worker()
-	if res := r.workerOp(w.ID, "op_p", "pairingStart", pairingStartArgs{Requester: "Lee@Client.example", ExpiresAt: time.Now().Add(48 * time.Hour).UnixMilli()}); !res.OK || res.Revision != 1 {
-		t.Fatalf("pairingStart: %+v", res)
-	}
-	s := r.settings(w.ID)
-	if p := s.Pairing; p == nil || p.Requester != "lee@client.example" || p.ExpiresAt.After(time.Now().Add(connectLifetime+time.Minute)) {
-		t.Fatalf("the pairing, its expiry capped at a day: %+v", s.Pairing)
-	}
-	other := r.edge.deliver(mb, email{from: "kim@client.example", to: testWorkerAddr, inReplyTo: "<c.1700000000.abc123@fountbox.com>"})
-	reply := r.edge.deliver(mb, email{from: "lee@client.example", to: testWorkerAddr, inReplyTo: "<c.1700000000.abc123@fountbox.com>"})
-	r.pass()
-
-	s = r.settings(w.ID)
-	q := s.requester("lee@client.example")
-	if q == nil || !q.AutoRun || q.DKIMDomain != "client.example" || q.PairedBy != "reply" {
-		t.Fatalf("the requester the reply paired: %+v", s.Requesters)
-	}
-	if !s.RoutingUnsent || len(s.Proofs) != 1 || s.Proofs[0] != (ConnectProof{Owner: "lee@client.example", MessageID: "<c.1700000000.abc123@fountbox.com>"}) {
-		t.Fatalf("the proof for the device's PUT /routing: %+v", s)
-	}
-	if p := s.Pairing; p.Paired == nil || len(p.Untokened) != 1 || p.Untokened[0].Message != other {
-		t.Fatalf("pairing: %+v", p)
-	}
-	l := r.ledger(w.ID)
-	if l.Acted[reply].Outcome != outcomePaired || l.Acted[other].Outcome != outcomeHeld {
-		t.Fatalf("ledger: %+v", l.Acted)
-	}
-	// The pairing's reply makes no thread and isn't read by intake; kim's
-	// email waits on one.
-	onlyThread(t, r.threads(w.ID))
-	if r.intake.ran(reply) || !r.intake.ran(other) {
-		t.Fatalf("intake read %v", r.intake.read)
-	}
-	if res := r.workerOp(w.ID, "op_c", "pairingConfirm", pairingConfirmArgs{MailID: other, BaseRevision: s.PairingRev}); res.Code != CodePairingClosed {
-		t.Fatalf("confirm after pairing: %+v", res)
-	}
-}
-
-func TestPairingConfirmedInTheApp(t *testing.T) {
-	r := newMailRig(t, MailConfig{})
-	w, mb := r.worker()
-	r.workerOp(w.ID, "op_p", "pairingStart", pairingStartArgs{Requester: "lee@client.example", ExpiresAt: time.Now().Add(time.Hour).UnixMilli()})
-	// From lee, but no reply to the connect email.
-	id := r.edge.deliver(mb, email{from: "lee@client.example", to: testWorkerAddr, unsigned: true})
-	r.pass()
-	s := r.settings(w.ID)
-	if len(s.Pairing.Untokened) != 1 || s.requester("lee@client.example") != nil {
-		t.Fatalf("%+v", s)
-	}
-	if res := r.workerOp(w.ID, "op_c0", "pairingConfirm", pairingConfirmArgs{MailID: "nope", BaseRevision: s.PairingRev}); res.Code != CodeNotFound {
-		t.Fatalf("another email: %+v", res)
-	}
-	if res := r.workerOp(w.ID, "op_c1", "pairingConfirm", pairingConfirmArgs{MailID: id, BaseRevision: s.PairingRev - 1}); res.Code != CodeWorkerChanged {
-		t.Fatalf("stale: %+v", res)
-	}
-	if res := r.workerOp(w.ID, "op_c2", "pairingConfirm", pairingConfirmArgs{MailID: id, BaseRevision: s.PairingRev}); !res.OK {
-		t.Fatalf("pairingConfirm: %+v", res)
+	if res := r.workerOp(w.ID, "op_add", "addRequester", requesterArgs{Address: "Lee@Client.example", BaseRevision: r.settings(w.ID).RequestersRev}); !res.OK {
+		t.Fatalf("addRequester: %+v", res)
 	}
 	q := r.settings(w.ID).requester("lee@client.example")
-	if q == nil || q.AutoRun || q.PairedBy != "confirmed" || q.DKIMDomain != "" {
-		t.Fatalf("%+v", q)
+	if q == nil || !q.AutoRun || q.DKIMDomain != "client.example" || q.PairedBy != "added" {
+		t.Fatalf("the typed-in requester: %+v", q)
+	}
+	id := r.edge.deliver(mb, email{from: "lee@client.example", to: testWorkerAddr, subject: "Q3"})
+	r.pass()
+	waitJob(t, r.c, mailJobID(id))
+	if l := r.ledger(w.ID); l.Acted[id].Outcome != outcomeJob {
+		t.Fatalf("ledger: %+v", l.Acted[id])
 	}
 }
 
-func TestConnectIDs(t *testing.T) {
-	for id, want := range map[string]bool{
-		"<c.1700000000.abc123@fountbox.com>": true,
-		"c.1.Z9@FOUNTBOX.COM":                true,
-		"<c.x.abc@fountbox.com>":             false,
-		"<c.1.ab-c@fountbox.com>":            false,
-		"<c.1.abc@example.com>":              false,
-		"<fm.1.abc@fountbox.com>":            false,
-	} {
-		if got := isConnectID(id, "@fountbox.com"); got != want {
-			t.Errorf("%s: %v", id, got)
-		}
+// Mail another domain signs is held; confirming it records that domain as
+// the requester's signer, the edge is told, and the next such email runs.
+func TestConfirmingHeldMailRecordsItsSigner(t *testing.T) {
+	const gapps = "client-example.20230601.gappssmtp.com"
+	r := genRig(t, MailConfig{})
+	w, mb := r.worker()
+	r.workerOp(w.ID, "op_add", "addRequester", requesterArgs{Address: "lee@client.example", BaseRevision: r.settings(w.ID).RequestersRev})
+	first := r.edge.deliver(mb, email{from: "lee@client.example", to: testWorkerAddr, subject: "Q3", signer: gapps})
+	r.pass()
+	th := onlyThread(t, r.threads(w.ID))
+	m := mailEntries(th)
+	if th.Status != StatusHeld || len(m) != 1 || m[0].Held != heldWaiting || m[0].Reason != "signed by "+gapps+", not client.example" || m[0].Signer != gapps {
+		t.Fatalf("held: %s %+v", th.Status, m)
 	}
-	if got := connectIDIn("<a@b.c> <c.1.ab@fountbox.com>", "@fountbox.com"); got != "<c.1.ab@fountbox.com>" {
-		t.Errorf("%q", got)
+	if res := r.threadOp(w.ID, th.ID, "op_me", "addRequester", mailRequesterArgs{MailID: th.Entries[0].ID, Address: "lee@client.example"}); !res.OK {
+		t.Fatalf("this is me: %+v", res)
+	}
+	s := r.settings(w.ID)
+	if q := s.requester("lee@client.example"); q == nil || !q.AutoRun || q.DKIMDomain != gapps || !s.RoutingUnsent {
+		t.Fatalf("the requester after confirming: %+v", s)
+	}
+	th, _ = r.c.thread(anyDevice, w.ID, th.ID)
+	if res := r.threadOp(w.ID, th.ID, "op_me2", "addRequester", mailRequesterArgs{MailID: th.Entries[0].ID, Address: "lee@client.example"}); res.Code != CodeAlreadyRequester {
+		t.Fatalf("twice: %+v", res)
+	}
+
+	r.pass()
+	if e := r.edge.coord.Mailbox(mb.MailboxID); e.Signers["lee@client.example"] != gapps {
+		t.Fatalf("the edge's signers: %v", e.Signers)
+	}
+	second := r.edge.deliver(mb, email{from: "lee@client.example", to: testWorkerAddr, subject: "Q4", signer: gapps})
+	r.pass()
+	waitJob(t, r.c, mailJobID(second))
+	if l := r.ledger(w.ID); l.Acted[first].Outcome != outcomeHeld || l.Acted[second].Outcome != outcomeJob {
+		t.Fatalf("ledger: %+v", l.Acted)
 	}
 }
 

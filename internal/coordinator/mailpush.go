@@ -1,12 +1,14 @@
 package coordinator
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/fount-labs/fount-broker/internal/mail"
 )
@@ -98,26 +100,17 @@ func (c *Coordinator) sendPause(ctx context.Context, w Worker, s *MailSettings) 
 	})
 }
 
-// sendRouting writes w's owner list: the requesters, then the notice
-// owners notice. It reports whether the edge took a list with notice's new
+// sendRouting writes w's owner list: the requesters, with the signers of
+// those whose mail another domain signs, then the notice owners notice. It reports whether the edge took a list with notice's new
 // member in it.
 func (c *Coordinator) sendRouting(ctx context.Context, w Worker, s *MailSettings, notice []string) (bool, error) {
-	var proofs []mail.RoutingProof
-	for _, p := range s.Proofs {
-		proofs = append(proofs, mail.RoutingProof{Owner: p.Owner, MessageID: p.MessageID})
-	}
 	version := s.RoutingVersion + 1
 	added := !isSubset(notice, s.NoticeOwners)
 	var err error
 	for tries := 0; tries < maxRoutingTries; {
-		err = c.mail.service.SetRouting(ctx, w.Mailbox, version, routingOwners(s, notice), proofs)
+		owners := routingOwners(s, notice)
+		err = c.mail.service.SetRouting(ctx, w.Mailbox, version, owners, c.routingSigners(w, owners))
 		switch {
-		case mail.ProofRefused(err) && len(proofs) > 0:
-			// An expired or unverifiable reply: the requester stays, only
-			// unproved, and the edge mails them a proof request.
-			log.Printf("worker %s: the edge didn't take a requester's connect reply; sending the list without it", w.ID)
-			proofs = nil
-			continue
 		case mail.StaleRouting(err):
 			version++
 			tries++
@@ -141,7 +134,7 @@ func (c *Coordinator) sendRouting(ctx context.Context, w Worker, s *MailSettings
 			cur.RoutingVersion = max(cur.RoutingVersion, version)
 			cur.NoticeOwners = notice
 			if cur.RequestersRev == s.RequestersRev {
-				cur.RoutingUnsent, cur.Proofs = false, nil
+				cur.RoutingUnsent = false
 			}
 			return true
 		})
@@ -169,6 +162,76 @@ func routingOwners(s *MailSettings, notice []string) []string {
 		owners = append(owners, r.Address)
 	}
 	return append(owners, notice...)
+}
+
+// routingSigners is the d= the edge may also take as proof of each owner on
+// w's list, for owners some requester record names one for other than their
+// address's domain: someone confirmed from held mail another domain signed,
+// such as a Google Workspace domain's gappssmtp.com one. Nil when there are
+// none.
+//
+// The edge keeps one signer per owner across the license, and a list that
+// names an owner without one clears it. So every worker's list must say the
+// same, whichever worker sends it: the signer comes from every Cloud worker
+// on w's license (licenseSigners), not w's records alone, and an owner on w's
+// list only as a notice owner carries it too.
+func (c *Coordinator) routingSigners(w Worker, owners []string) map[string]string {
+	all := c.licenseSigners(w)
+	var signers map[string]string
+	for _, o := range owners {
+		if d, ok := all[strings.ToLower(o)]; ok {
+			if signers == nil {
+				signers = map[string]string{}
+			}
+			signers[o] = d
+		}
+	}
+	return signers
+}
+
+// licenseSigners maps each address any Cloud worker on w's license records
+// a signer for to it: the one recorded last (SignerAt), the greater domain
+// on a tie. A worker whose settings can't be read counts for nothing.
+func (c *Coordinator) licenseSigners(w Worker) map[string]string {
+	license := cmp.Or(w.License, w.Account)
+	c.mu.Lock()
+	var ids []string
+	for _, x := range c.state.Workers {
+		if x.Mailbox != "" && cmp.Or(x.License, x.Account) == license {
+			ids = append(ids, x.ID)
+		}
+	}
+	c.mu.Unlock()
+	type recorded struct {
+		domain string
+		at     time.Time
+	}
+	best := map[string]recorded{}
+	for _, id := range ids {
+		var s *MailSettings
+		if err := c.view(id, anyDevice, func(t *Tree) (err error) {
+			s, err = loadMailSettings(t)
+			return err
+		}); err != nil {
+			log.Printf("worker %s: its requesters' signers aren't read for worker %s's list: %v", id, w.ID, err)
+			continue
+		}
+		for _, r := range s.Requesters {
+			d := r.signer()
+			if d == "" {
+				continue
+			}
+			at, address := cmp.Or(r.SignerAt, r.AddedAt), strings.ToLower(r.Address)
+			if b, ok := best[address]; !ok || at.After(b.at) || at.Equal(b.at) && d > b.domain {
+				best[address] = recorded{d, at}
+			}
+		}
+	}
+	out := make(map[string]string, len(best))
+	for a, r := range best {
+		out[a] = r.domain
+	}
+	return out
 }
 
 func isSubset(a, b []string) bool {

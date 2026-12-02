@@ -202,7 +202,7 @@ func TestOnlyAnAdminSetsUpAWorkersMail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(v.Requesters) != 2 || !v.Requesters[0].AutoRun || v.Requesters[1].AutoRun || v.Requesters[0].PairedBy != "added" || v.Requesters[0].DKIMDomain != "example.com" || v.Requesters[1].DKIMDomain != "" ||
+	if len(v.Requesters) != 2 || !v.Requesters[0].AutoRun || !v.Requesters[1].AutoRun || v.Requesters[0].PairedBy != "added" || v.Requesters[0].DKIMDomain != "example.com" || v.Requesters[1].DKIMDomain != "client.example" ||
 		!v.AutoRun || v.Acknowledge || v.RoutingUnsent {
 		t.Errorf("settings: %+v", v.MailSettings)
 	}

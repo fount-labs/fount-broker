@@ -76,8 +76,10 @@ type MailSetup struct {
 }
 
 // SetupRequester is a requester the creating device named. DKIMDomain is
-// the d= a Desktop worker's pairing recorded, when one is re-created in
-// Cloud (decision 2); a requester typed in has none until a pairing.
+// the d= a Desktop worker recorded for them, when one is re-created in Cloud
+// (decision 2). A requester typed in has none: they get their address's
+// domain and automatic runs (typedRequester), and their own signed mail is
+// the proof.
 type SetupRequester struct {
 	Address    string `json:"address"`
 	DKIMDomain string `json:"dkimDomain,omitempty"`
@@ -302,9 +304,14 @@ func writeMailSetup(t *Tree, s *MailSetup, device string, now time.Time) error {
 		return err
 	}
 	for _, r := range s.Requesters {
-		if ms.requester(r.Address) == nil {
-			ms.addRequester(Requester{Address: r.Address, DKIMDomain: r.DKIMDomain, AutoRun: r.AutoRun, PairedBy: "added", AddedAt: now}, nil)
+		if ms.requester(r.Address) != nil {
+			continue
 		}
+		q := typedRequester(r.Address, now)
+		if r.DKIMDomain != "" {
+			q.DKIMDomain, q.AutoRun, q.SignerAt = r.DKIMDomain, r.AutoRun, now
+		}
+		ms.addRequester(q)
 	}
 	ms.RoutingUnsent = s.RoutingVersion == 0 && len(ms.Requesters) > 0
 	ms.RoutingVersion = max(ms.RoutingVersion, s.RoutingVersion)

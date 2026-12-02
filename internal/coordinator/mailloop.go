@@ -585,9 +585,9 @@ type intakeStopped struct{ err error }
 func (e intakeStopped) Error() string { return e.err.Error() }
 
 // receiveMail acts on one message, running intake only when it is needed.
-// The sender check, pairing and decide come first, on what the edge's check
-// read of the headers: mail that is ignored (a bounce, a replay) or answers a
-// pairing is placed without intake ever reading it. Anything else, a turn or
+// The sender check and decide come first, on what the edge's check read of
+// the headers: mail that is ignored (a bounce, a replay) is placed without
+// intake ever reading it. Anything else, a turn or
 // held mail, needs intake's folder, so the first change stops with
 // errNeedsIntake and is dropped; intake runs; and the message is decided and
 // placed again, with its ledger entry, in one change (decision 15). Deciding
@@ -746,8 +746,8 @@ func alignedDomain(c *mail.EdgeCheck) string {
 	return ""
 }
 
-// place decides msg and puts it where it goes: answering a pairing, on the
-// thread its reply token names, on a new thread, or nowhere when ignored.
+// place decides msg and puts it where it goes: on the thread its reply token
+// names, on a new thread, or nowhere when ignored.
 func (c *Coordinator) place(t *Tree, workerID string, mb *Mailbox, s *MailSettings, l *mailLedger, msg *mail.Message, in intook, paused pause, now time.Time) (actedMail, error) {
 	check := checkOf(msg)
 	sender := ""
@@ -758,22 +758,6 @@ func (c *Coordinator) place(t *Tree, workerID string, mb *Mailbox, s *MailSettin
 	for hash, id := range decide.FirstSigners([]decide.Received{r}) {
 		if _, seen := l.Signers[hash]; !seen {
 			l.Signers[hash] = id
-		}
-	}
-	if s.Pairing != nil && s.Pairing.open(now) {
-		switch found := examinePairing(s.Pairing, mb.Address, msg, check); {
-		case found.paired != nil:
-			s.Pairing.Seen = append(s.Pairing.Seen, msg.ID)
-			s.Pairing.Paired, s.Pairing.MessageID = found.paired, found.messageID
-			s.PairingRev++
-			if s.requester(found.paired.Address) == nil {
-				s.addRequester(found.paired.requester(now), &ConnectProof{Owner: found.paired.Address, MessageID: found.messageID})
-			}
-			return actedMail{Sender: sender, Verdict: "pairing", Outcome: outcomePaired}, nil
-		case found.untokened != nil:
-			s.Pairing.Seen = append(s.Pairing.Seen, msg.ID)
-			s.Pairing.Untokened = append(s.Pairing.Untokened, *found.untokened)
-			s.PairingRev++
 		}
 	}
 	worker := decide.Worker{Address: mb.Address}
@@ -860,7 +844,7 @@ func (c *Coordinator) place(t *Tree, workerID string, mb *Mailbox, s *MailSettin
 	}
 
 	entry := &mailEntry{
-		EdgeID: msg.ID, ReceivedAt: msg.ReceivedAt, Sender: sender, Signed: alignedDomain(check),
+		EdgeID: msg.ID, ReceivedAt: msg.ReceivedAt, Sender: sender, Signed: alignedDomain(check), Signer: decide.SignerDomain(msg.SenderCheck),
 		CheckError: check == nil, Verdict: verdict, Reason: reason,
 		Folder: folder, Instruction: in.r.Spec.Instruction, Unread: in.unread != nil,
 	}

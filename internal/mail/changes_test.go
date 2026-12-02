@@ -146,15 +146,15 @@ func TestSetRouting(t *testing.T) {
 	if err := s.SetRouting(ctx, v.MailboxID, 0, owners, nil); !errors.Is(err, ErrRequest) {
 		t.Fatalf("version 0: %v", err)
 	}
-	proof := []RoutingProof{{Owner: "dana@example.com", MessageID: "<c1@fountbox.com>"}}
-	if err := s.SetRouting(ctx, v.MailboxID, 2, owners, proof); err != nil {
+	signers := map[string]string{"dana@example.com": "example-com.20230601.gappssmtp.com"}
+	if err := s.SetRouting(ctx, v.MailboxID, 2, owners, signers); err != nil {
 		t.Fatal(err)
 	}
-	if m := f.coord.Mailbox(v.MailboxID); m.RoutingVersion != 2 || fmt.Sprint(m.Owners) != fmt.Sprint(owners) || fmt.Sprint(m.Proved) != fmt.Sprint(owners) {
+	if m := f.coord.Mailbox(v.MailboxID); m.RoutingVersion != 2 || fmt.Sprint(m.Owners) != fmt.Sprint(owners) || fmt.Sprint(m.Signers) != fmt.Sprint(signers) {
 		t.Fatalf("edge holds %+v", m)
 	}
 	// The same version and list again is a retry: it succeeds.
-	if err := s.SetRouting(ctx, v.MailboxID, 2, owners, nil); err != nil {
+	if err := s.SetRouting(ctx, v.MailboxID, 2, owners, signers); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
 	two := []string{"dana@example.com", "lee@client.example"}
@@ -163,12 +163,11 @@ func TestSetRouting(t *testing.T) {
 			t.Fatalf("version %d: %v", ver, err)
 		}
 	}
-	f.coord.RefuseProofs(true)
-	if err := s.SetRouting(ctx, v.MailboxID, 3, two, []RoutingProof{{Owner: "lee@client.example", MessageID: "<c2@fountbox.com>"}}); !ProofRefused(err) || StaleRouting(err) {
-		t.Fatalf("refused proof: %v", err)
-	}
 	if err := s.SetRouting(ctx, v.MailboxID, 3, two, nil); err != nil {
 		t.Fatal(err)
+	}
+	if m := f.coord.Mailbox(v.MailboxID); len(m.Signers) != 0 {
+		t.Fatalf("no signers sent, none held: %+v", m.Signers)
 	}
 }
 

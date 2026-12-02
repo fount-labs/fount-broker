@@ -11,8 +11,8 @@
 // fallback for format 1 and 2 objects.
 //
 // It reports facts. The app decides whether a message counts as a request,
-// using these and what only it knows: the paired owners, the d= stored at
-// pairing, and the signatures it has already seen.
+// using these and what only it knows: the requesters, the d= each one's mail
+// must be signed by, and the signatures it has already seen.
 package verify
 
 import (

@@ -19,8 +19,6 @@ import (
 //	setAutoRun      {on, baseRevision}            automatic runs'
 //	setAcknowledge  {on, baseRevision}            the acknowledgement's (decision 8)
 //	setPaused       {on, baseRevision}            the worker's pause; the mail loop tells the edge (mailpush.go)
-//	pairingStart    {requester, expiresAt, baseRevision}  the pairing's; a device sent POST /connect
-//	pairingConfirm  {mailId, baseRevision}        the pairing's; mailId is an untokened email's edge id
 //	routingSaved    {requestersRevision}          a device wrote that list to the edge
 
 // Who may apply each of these is opRoles' (members.go): the account API
@@ -34,7 +32,6 @@ const (
 	CodeRecipientNotAllowed OpCode = "RECIPIENT_NOT_ALLOWED"
 	CodeWorkerChanged       OpCode = "WORKER_CHANGED"
 	CodeNoMailbox           OpCode = "NO_MAILBOX"
-	CodePairingClosed       OpCode = "PAIRING_CLOSED"
 )
 
 func init() {
@@ -45,7 +42,6 @@ func init() {
 		CodeRecipientNotAllowed: "That address can't send this email agent work.",
 		CodeWorkerChanged:       "This email agent's settings changed since you looked. Look again, then try.",
 		CodeNoMailbox:           "This email agent has no address yet.",
-		CodePairingClosed:       "This pairing already found its owner, or there's none waiting.",
 	})
 }
 
@@ -131,9 +127,13 @@ func (c *Coordinator) runHeldMail(t *Tree, th *threadRecord, a heldMailArgs, rev
 	return effects{mail: true}, err
 }
 
-// addRequesterFromMail is §5.9 from held mail: the address must be the
-// email's checked sender. They join the list with auto-run off and the
-// email's aligned domain, and join the thread.
+// addRequesterFromMail is §5.9 from held mail, "This is me": the address must
+// be the email's checked sender. Its signer, the domain whose usable
+// signature the email carries, aligned or not, becomes the requester's
+// DKIMDomain and their requests run by themselves, so later mail signed the
+// same way runs and proves them to the edge (mailpush.go sends the signer).
+// A sender already on the list, whose mail was held because another domain
+// signed it, has their signer replaced. They join the thread.
 func (c *Coordinator) addRequesterFromMail(t *Tree, th *threadRecord, a mailRequesterArgs, rev uint64, now time.Time) error {
 	e, err := heldMail(th, a.MailID)
 	if err != nil {
@@ -151,10 +151,20 @@ func (c *Coordinator) addRequesterFromMail(t *Tree, th *threadRecord, a mailRequ
 	if err != nil {
 		return err
 	}
-	if err := c.mayAddRequester(mb, s, address); err != nil {
-		return err
+	signer := cmp.Or(e.Mail.Signer, e.Mail.Signed, domainOf(address))
+	if q := s.requester(address); q != nil {
+		if q.DKIMDomain == signer && q.AutoRun {
+			return refusal{code: CodeAlreadyRequester}
+		}
+		q.DKIMDomain, q.AutoRun, q.Reason, q.SignerAt = signer, true, "", now
+		s.RequestersRev++
+		s.RoutingUnsent = true
+	} else {
+		if err := c.mayAddRequester(mb, s, address); err != nil {
+			return err
+		}
+		s.addRequester(Requester{Address: address, DKIMDomain: signer, AutoRun: true, PairedBy: "added", AddedAt: now, SignerAt: now})
 	}
-	s.addRequester(Requester{Address: address, DKIMDomain: e.Mail.Signed, PairedBy: "added", AddedAt: now}, nil)
 	if err := writeJSON(t, mailSettingsPath, s); err != nil {
 		return err
 	}
@@ -192,19 +202,6 @@ type switchArgs struct {
 	BaseRevision uint64 `json:"baseRevision"`
 }
 
-type pairingStartArgs struct {
-	Requester string `json:"requester"`
-	// ExpiresAt is when the edge's connect email stops counting, epoch
-	// milliseconds, as POST /connect answered it.
-	ExpiresAt    int64  `json:"expiresAt"`
-	BaseRevision uint64 `json:"baseRevision"`
-}
-
-type pairingConfirmArgs struct {
-	MailID       string `json:"mailId"`
-	BaseRevision uint64 `json:"baseRevision"`
-}
-
 type routingSavedArgs struct {
 	RequestersRevision uint64 `json:"requestersRevision"`
 }
@@ -214,8 +211,6 @@ var mailWorkerOps = map[string]func() any{
 	"setAutoRun":     func() any { return &switchArgs{} },
 	"setAcknowledge": func() any { return &switchArgs{} },
 	"setPaused":      func() any { return &switchArgs{} },
-	"pairingStart":   func() any { return &pairingStartArgs{} },
-	"pairingConfirm": func() any { return &pairingConfirmArgs{} },
 	"routingSaved":   func() any { return &routingSavedArgs{} },
 }
 
@@ -305,7 +300,7 @@ func (c *Coordinator) applyMailSettingsOp(mb *Mailbox, s *MailSettings, args any
 		if err := c.mayAddRequester(mb, s, address); err != nil {
 			return s.RequestersRev, err
 		}
-		s.addRequester(Requester{Address: address, PairedBy: "added", AddedAt: now}, nil)
+		s.addRequester(typedRequester(address, now))
 		return s.RequestersRev, nil
 	case *switchArgs:
 		on, since, rev := &s.AutoRun, &s.AutoRunSince, &s.AutoRunRev
@@ -331,63 +326,11 @@ func (c *Coordinator) applyMailSettingsOp(mb *Mailbox, s *MailSettings, args any
 			}
 		}
 		return *rev, nil
-	case *pairingStartArgs:
-		if err := stale(a.BaseRevision, s.PairingRev); err != nil {
-			return s.PairingRev, err
-		}
-		address := strings.ToLower(strings.TrimSpace(a.Requester))
-		if err := c.mayAddRequester(mb, s, address); err != nil {
-			return s.PairingRev, err
-		}
-		expires := time.UnixMilli(a.ExpiresAt).UTC()
-		if !expires.After(now) {
-			return s.PairingRev, fmt.Errorf("%w: expiresAt is past", ErrInvalid)
-		}
-		if limit := now.Add(connectLifetime); expires.After(limit) {
-			expires = limit
-		}
-		// Sending again to the same requester keeps the earlier start, so a
-		// reply to the first email still counts (pairing.rs start).
-		if p := s.Pairing; p != nil && p.Requester == address && p.Paired == nil {
-			if expires.After(p.ExpiresAt) {
-				p.ExpiresAt = expires
-			}
-		} else {
-			s.Pairing = &Pairing{Requester: address, StartedAt: now, ExpiresAt: expires, Seen: []string{}, Untokened: []Untokened{}}
-		}
-		s.PairingRev++
-		return s.PairingRev, nil
-	case *pairingConfirmArgs:
-		if err := stale(a.BaseRevision, s.PairingRev); err != nil {
-			return s.PairingRev, err
-		}
-		p := s.Pairing
-		if p == nil || p.Paired != nil {
-			return s.PairingRev, refusal{code: CodePairingClosed}
-		}
-		var u *Untokened
-		for i := range p.Untokened {
-			if p.Untokened[i].Message == a.MailID {
-				u = &p.Untokened[i]
-			}
-		}
-		if u == nil {
-			return s.PairingRev, refusal{code: CodeNotFound}
-		}
-		p.Paired = &PairedOwner{
-			Address: u.Address,
-			Reason:  "You confirmed this address in the app, so each job from it needs confirming.",
-		}
-		s.PairingRev++
-		if s.requester(u.Address) == nil {
-			s.addRequester(p.Paired.requester(now), nil)
-		}
-		return s.PairingRev, nil
 	case *routingSavedArgs:
 		if err := stale(a.RequestersRevision, s.RequestersRev); err != nil {
 			return s.RequestersRev, err
 		}
-		s.RoutingUnsent, s.Proofs = false, nil
+		s.RoutingUnsent = false
 		return s.RequestersRev, nil
 	}
 	return 0, fmt.Errorf("%w: no mail operation %q", ErrInvalid, kind)

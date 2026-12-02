@@ -22,7 +22,7 @@ import (
 // beside its threads:
 //
 //	record/mail/mailbox.json   the address and its keys
-//	record/mail/settings.json  requesters, automatic runs, the acknowledgement, a pairing
+//	record/mail/settings.json  requesters, automatic runs, the acknowledgement
 //	record/mail/ledger.json    what was acted on (mailledger.go)
 //	record/mail/pending.json   what the coordinator still owes a message once acted on (mailintake.go)
 //	record/mail/handles.json   each reply-token handle's thread
@@ -152,14 +152,21 @@ func domainOf(address string) string {
 // Requester is someone whose email can start a job (verdict.rs, worker.rs).
 type Requester struct {
 	Address string `json:"address"`
-	// DKIMDomain is the aligned d= the pairing recorded, or empty.
+	// DKIMDomain is the d= their mail must be signed by for decide to run
+	// it: their address's domain when typed in, or the signer of held mail
+	// confirmed as theirs. Empty on old records, which decide reads as the
+	// From domain.
 	DKIMDomain string `json:"dkimDomain,omitempty"`
 	AutoRun    bool   `json:"autoRun"`
-	// PairedBy is "reply" (they answered the edge's connect email),
-	// "confirmed" (someone said in the app an email was theirs) or "added"
-	// (added from held mail or settings).
+	// PairedBy is "added" (typed in, or added from held mail). Old records
+	// may say "reply" (they answered the edge's connect email) or
+	// "confirmed" (someone said in the app an email was theirs).
 	PairedBy string    `json:"pairedBy"`
 	AddedAt  time.Time `json:"addedAt"`
+	// SignerAt is when a DKIMDomain other than their address's domain was
+	// recorded, which decides between workers recording different ones
+	// (licenseSigners).
+	SignerAt time.Time `json:"signerAt,omitzero"`
 	// Reason is why their jobs need confirming, when they do.
 	Reason string `json:"reason,omitempty"`
 }
@@ -178,21 +185,17 @@ type MailSettings struct {
 	AutoRunRev   uint64    `json:"autoRunRevision"`
 	// Acknowledge sends a requester the fixed acknowledgement when their
 	// request starts a turn (decision 8). Off by default.
-	Acknowledge    bool     `json:"acknowledge"`
-	AcknowledgeRev uint64   `json:"acknowledgeRevision"`
-	Pairing        *Pairing `json:"pairing,omitempty"`
-	PairingRev     uint64   `json:"pairingRevision"`
+	Acknowledge    bool   `json:"acknowledge"`
+	AcknowledgeRev uint64 `json:"acknowledgeRevision"`
 	// RoutingUnsent is set when the requester list changed since the edge
 	// last took it. Since the security review (2026-11-19, H1) the edge
 	// takes an enrolled worker's list only from its coordinator (POST
 	// /coordinator/routing), so the mail loop sends it (mailpush.go).
-	// Proofs are connect replies for it to carry. RoutingVersion is the
-	// version the edge last took the list at (the creating device's, then
-	// the coordinator's), or the last it refused as stale: the next write
-	// goes above it.
-	RoutingUnsent  bool           `json:"routingUnsent"`
-	Proofs         []ConnectProof `json:"proofs,omitempty"`
-	RoutingVersion uint64         `json:"routingVersion,omitempty"`
+	// RoutingVersion is the version the edge last took the list at (the
+	// creating device's, then the coordinator's), or the last it refused as
+	// stale: the next write goes above it.
+	RoutingUnsent  bool   `json:"routingUnsent"`
+	RoutingVersion uint64 `json:"routingVersion,omitempty"`
 	// NoticeOwners are the team members, not requesters, whom the edge
 	// last took on the worker's owner list, so it may mail them notices
 	// (reviewers.go). They can't start work by email.
@@ -207,13 +210,6 @@ type MailSettings struct {
 	// JobsPerDay caps the jobs mail starts by itself: Desktop's
 	// limits.jobsPerDay. 0 is the default.
 	JobsPerDay int `json:"jobsPerDay,omitempty"`
-}
-
-// ConnectProof is a requester's reply to the edge's connect email: the
-// Message-ID it answered, which PUT /routing carries (Desktop's ConnectProof).
-type ConnectProof struct {
-	Owner     string `json:"owner"`
-	MessageID string `json:"messageId"`
 }
 
 const (
@@ -246,13 +242,25 @@ func (s *MailSettings) jobsPerDay() int {
 }
 
 // addRequester adds r and moves the list's revision on.
-func (s *MailSettings) addRequester(r Requester, proof *ConnectProof) {
+func (s *MailSettings) addRequester(r Requester) {
 	s.Requesters = append(s.Requesters, r)
 	s.RequestersRev++
 	s.RoutingUnsent = true
-	if proof != nil {
-		s.Proofs = append(s.Proofs, *proof)
+}
+
+// typedRequester is a requester someone typed in: nothing is emailed to them,
+// and their own mail, signed by their address's domain, is the proof.
+func typedRequester(address string, now time.Time) Requester {
+	return Requester{Address: address, DKIMDomain: domainOf(address), AutoRun: true, PairedBy: "added", AddedAt: now}
+}
+
+// signer is the d= the edge must see on r's mail to prove them, when it
+// isn't their address's domain, or empty.
+func (r Requester) signer() string {
+	if r.DKIMDomain == "" || strings.EqualFold(r.DKIMDomain, domainOf(r.Address)) {
+		return ""
 	}
+	return strings.ToLower(r.DKIMDomain)
 }
 
 func readJSON[T any](t *Tree, path string, v *T) (bool, error) {
@@ -347,7 +355,7 @@ func (c *Coordinator) SetMailbox(workerID string, mb Mailbox, requesters []Reque
 			if s.requester(r.Address) == nil {
 				r.AddedAt = now
 				r.PairedBy = cmp.Or(r.PairedBy, "added")
-				s.addRequester(r, nil)
+				s.addRequester(r)
 			}
 		}
 		return writeJSON(t, mailSettingsPath, s)

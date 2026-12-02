@@ -634,22 +634,17 @@ func (s *Service) RotateDecryptionKey(ctx context.Context, mailbox string, next 
 	return nil
 }
 
-// RoutingProof is a connect reply the coordinator saw, which proves an owner
-// on POST /coordinator/routing as on PUT /routing.
-type RoutingProof struct {
-	Owner     string `json:"owner"`
-	MessageID string `json:"messageId"`
-}
-
 // SetRouting writes an enrolled worker's owner list at version (security
 // review 2026-11-19, H1; POST /coordinator/routing), signed by the current
-// generation's key: PUT /routing's rule, limits and connect proofs, which the
-// edge no longer takes from a device for an enrolled mailbox. The version must
-// not go backwards; the stored version again with the same list succeeds and
-// changes nothing, so a retry after a lost answer is safe. StaleRouting reports
-// a version the edge refused, ProofRefused a connect proof it didn't take, and
-// an *EdgeError with status 429 the day's new-owner limit.
-func (s *Service) SetRouting(ctx context.Context, mailbox string, version uint64, owners []string, proofs []RoutingProof) error {
+// generation's key: PUT /routing's rule and limits, which the edge no longer
+// takes from a device for an enrolled mailbox. signers maps an owner to the
+// DKIM domain whose signed mail proves them, for an owner whose isn't their
+// address's domain; the edge reads a missing one as that domain. The version
+// must not go backwards; the stored version again with the same list succeeds
+// and changes nothing, so a retry after a lost answer is safe. StaleRouting
+// reports a version the edge refused, and an *EdgeError with status 429 the
+// day's new-owner limit.
+func (s *Service) SetRouting(ctx context.Context, mailbox string, version uint64, owners []string, signers map[string]string) error {
 	if !validHex(mailbox, 32) || version == 0 {
 		return fmt.Errorf("%w: a mailbox is 64 lowercase hex characters and a routing version at least 1", ErrRequest)
 	}
@@ -657,11 +652,11 @@ func (s *Service) SetRouting(ctx context.Context, mailbox string, version uint64
 		owners = []string{}
 	}
 	body, err := json.Marshal(struct {
-		MailboxID string         `json:"mailbox_id"`
-		Version   uint64         `json:"version"`
-		Owners    []string       `json:"owners"`
-		Proofs    []RoutingProof `json:"proofs,omitempty"`
-	}{mailbox, version, owners, proofs})
+		MailboxID string            `json:"mailbox_id"`
+		Version   uint64            `json:"version"`
+		Owners    []string          `json:"owners"`
+		Signers   map[string]string `json:"signers,omitempty"`
+	}{mailbox, version, owners, signers})
 	if err != nil {
 		return err
 	}
@@ -694,13 +689,6 @@ func StaleRouting(err error) bool {
 func OwnerLimit(err error) bool {
 	var e *EdgeError
 	return errors.As(err, &e) && e.Status == http.StatusTooManyRequests
-}
-
-// ProofRefused says err is the edge refusing a routing write's connect
-// proofs: one didn't verify, had expired, or named no owner in the list.
-func ProofRefused(err error) bool {
-	var e *EdgeError
-	return errors.As(err, &e) && e.Status == http.StatusUnprocessableEntity
 }
 
 // SetPaused pauses or resumes an enrolled worker (security review 2026-11-19,

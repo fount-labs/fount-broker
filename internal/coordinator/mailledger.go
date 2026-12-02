@@ -19,7 +19,7 @@ type mailLedger struct {
 	Sequences *mail.Ledger `json:"sequences"`
 	// Acted is each message acted on, by edge id.
 	Acted map[string]actedMail `json:"acted"`
-	// Signers maps each aligned DKIM signature's hash to the first message
+	// Signers maps each usable DKIM signature's hash to the first message
 	// that carried it, for decide's replay check.
 	Signers map[string]string `json:"signers"`
 }
@@ -32,8 +32,8 @@ type actedMail struct {
 	Sender     string    `json:"sender,omitempty"`
 	Verdict    string    `json:"verdict"`
 	// Outcome is "job" (it started a turn), "held" (it waits on Thread),
-	// "context" (it joined Thread, nothing to run), "ignored" or "paired"
-	// (it answered a pairing).
+	// "context" (it joined Thread, nothing to run) or "ignored". Old ledgers
+	// may say "paired" (it answered a pairing, since removed).
 	Outcome string `json:"outcome"`
 	Reason  string `json:"reason,omitempty"`
 	Thread  string `json:"thread,omitempty"`
@@ -45,7 +45,6 @@ const (
 	outcomeHeld    = "held"
 	outcomeContext = "context"
 	outcomeIgnored = "ignored"
-	outcomePaired  = "paired"
 )
 
 func loadMailLedger(t *Tree) (*mailLedger, error) {

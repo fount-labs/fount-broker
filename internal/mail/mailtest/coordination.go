@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"mime"
 	"net/http"
 	"net/textproto"
@@ -45,9 +46,6 @@ type Coordination struct {
 	// noDecryptionRoute answers POST /coordinator/decryption-key 404, as an
 	// edge from before it.
 	noDecryptionRoute bool
-	// refuseProofs answers a POST /coordinator/routing with proofs 422, as
-	// the edge does for an expired connect reply.
-	refuseProofs bool
 	// newOwnerLimit caps the owners a mailbox's lists may ever add (the
 	// edge's daily cap, never refilled here); 0 is no cap. added counts
 	// each mailbox's, by address.
@@ -80,11 +78,11 @@ type CoordinatedMailbox struct {
 	SigningKey ed25519.PublicKey
 	// DecryptionKey is the X25519 public key a rotation set, nil before one.
 	DecryptionKey []byte
-	// Owners and RoutingVersion are the owner list POST /coordinator/routing
-	// wrote last, and Proved the owners a connect proof proved.
+	// Owners, Signers and RoutingVersion are the owner list POST
+	// /coordinator/routing wrote last.
 	Owners         []string
+	Signers        map[string]string
 	RoutingVersion uint64
-	Proved         []string
 	// Removed is set by POST /coordinator/remove, which also unenrolls it.
 	Removed bool
 }
@@ -369,13 +367,10 @@ func (c *Coordination) lapse(w http.ResponseWriter, body []byte) {
 // c.mu held.
 func (c *Coordination) routing(w http.ResponseWriter, body []byte) {
 	var req struct {
-		MailboxID string   `json:"mailbox_id"`
-		Version   uint64   `json:"version"`
-		Owners    []string `json:"owners"`
-		Proofs    []struct {
-			Owner     string `json:"owner"`
-			MessageID string `json:"messageId"`
-		} `json:"proofs"`
+		MailboxID string            `json:"mailbox_id"`
+		Version   uint64            `json:"version"`
+		Owners    []string          `json:"owners"`
+		Signers   map[string]string `json:"signers"`
 	}
 	if json.Unmarshal(body, &req) != nil {
 		refuse(http.StatusBadRequest, "", "bad request body").Write(w)
@@ -398,13 +393,11 @@ func (c *Coordination) routing(w http.ResponseWriter, body []byte) {
 		refuse(http.StatusBadRequest, "", "too many owners").Write(w)
 		return
 	}
-	var proved []string
-	for _, p := range req.Proofs {
-		if c.refuseProofs || p.MessageID == "" || !slices.Contains(req.Owners, p.Owner) {
-			refuse(http.StatusUnprocessableEntity, "", "connect proof invalid or expired").Write(w)
+	for owner, domain := range req.Signers {
+		if !slices.Contains(req.Owners, owner) || domain == "" {
+			refuse(http.StatusBadRequest, "", "a signer names no owner").Write(w)
 			return
 		}
-		proved = append(proved, p.Owner)
 	}
 	if req.Version < m.RoutingVersion || req.Version == m.RoutingVersion && !slices.Equal(req.Owners, m.Owners) {
 		refuse(http.StatusConflict, "", "routing version did not advance").Write(w)
@@ -434,7 +427,7 @@ func (c *Coordination) routing(w http.ResponseWriter, body []byte) {
 	}
 	if req.Version > m.RoutingVersion {
 		m.Owners, m.RoutingVersion = slices.Clone(req.Owners), req.Version
-		m.Proved = append(m.Proved, proved...)
+		m.Signers = maps.Clone(req.Signers)
 		c.touch(m)
 	}
 	json.NewEncoder(w).Encode(map[string]any{"version": req.Version, "owners": len(req.Owners)})
@@ -490,14 +483,6 @@ func (c *Coordination) pause(w http.ResponseWriter, body []byte) {
 		c.touch(m)
 	}
 	json.NewEncoder(w).Encode(map[string]any{"mailbox_id": req.MailboxID, "paused": m.Paused})
-}
-
-// RefuseProofs makes the fake refuse every connect proof on POST
-// /coordinator/routing, as the edge does once they expire, or not.
-func (c *Coordination) RefuseProofs(refuse bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.refuseProofs = refuse
 }
 
 // LimitNewOwners refuses, 429, a routing write that would take a mailbox's
