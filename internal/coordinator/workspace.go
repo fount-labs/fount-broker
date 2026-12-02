@@ -81,6 +81,18 @@ func (sc *jobScope) fount(p string) bool {
 	return file == sc.session+".json" && (dir == "" || dir == "runtime/" || dir == "grants/")
 }
 
+// keepOwn drops what a scoped job wrote under .fount/ outside its own
+// session: another thread's transcript, which that thread's next job reads,
+// would carry this thread's mail to that thread's requesters.
+func (sc *jobScope) keepOwn(r *Results) {
+	for p := range r.Writes {
+		if strings.HasPrefix(p, prefixFount) && !sc.fount(p) {
+			delete(r.Writes, p)
+			r.Dropped = append(r.Dropped, fountDir+"/"+strings.TrimPrefix(p, prefixFount))
+		}
+	}
+}
+
 // index is a page-cache entry of a file the job is given: the cache is keyed
 // by the file's SHA-256, as the tree's hashes are. The kept full index isn't
 // given, so the runner, finding no manifest, builds one over what it has.

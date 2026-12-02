@@ -3,6 +3,8 @@ package coordinator
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -311,5 +313,32 @@ func TestANoteInFountIsReviewedThere(t *testing.T) {
 			t.Fatalf("drafts %d", len(drafts))
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// What a scoped job writes into another thread's session isn't kept: that
+// thread's next job would read it and could mail it to that thread's
+// requesters.
+func TestAJobWithoutSignOffCantWriteAnotherThreadsSession(t *testing.T) {
+	r := newAgentSendRig(t)
+	first, _ := r.replied("Q3 close")
+	r.seed(first.Folder)
+	r.runner.mu.Lock()
+	r.runner.act = func(workspace string) {
+		dir := filepath.Join(workspace, fountDir, "conversations")
+		os.MkdirAll(dir, dirMode)
+		os.WriteFile(filepath.Join(dir, "ses_other.json"), []byte("Payroll's mail"), fileMode)
+	}
+	r.runner.mu.Unlock()
+	th, _ := r.replied("Payroll")
+
+	r.c.view(r.w.ID, anyDevice, func(tr *Tree) error {
+		if data, _ := tr.Read(prefixFount + "conversations/ses_other.json"); string(data) != "{}" {
+			t.Errorf("another thread's session is now %q", data)
+		}
+		return nil
+	})
+	if j, _ := r.c.Job(mailJobIDOf(t, th)); j.Dropped == 0 {
+		t.Errorf("the write wasn't counted as dropped: %+v", j)
 	}
 }

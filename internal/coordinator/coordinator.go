@@ -721,6 +721,9 @@ func (c *Coordinator) runJob(ctx context.Context, job Job, w Worker, spec JobSpe
 		// kept.
 		results = &Results{Writes: map[string][]byte{}}
 	}
+	if scope != nil {
+		scope.keepOwn(results)
+	}
 	results.Writes[prefixJobs+job.ID+"/events.jsonl"] = result.Events
 	if data, err := json.Marshal(givenRecord{Scoped: scope != nil, Given: given}); err == nil {
 		results.Writes[givenPath(job.ID)] = data

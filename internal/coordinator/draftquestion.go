@@ -42,4 +42,3 @@ func (c *Coordinator) questionDraft(t *Tree, th *threadRecord, q *threadEntry, t
 	th.supersede(t, id)
 	return id, nil
 }
-
