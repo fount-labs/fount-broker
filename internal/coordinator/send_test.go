@@ -683,3 +683,23 @@ func TestAnEnrolledMailboxRefusesASendWithoutTheGeneration(t *testing.T) {
 		t.Fatalf("calls %v", r.edge.coord.Calls())
 	}
 }
+
+// The edge mails only owners who have sent the worker signed mail: a notice
+// to one who hasn't is skipped, not a failure. Anything else refused that way
+// still fails.
+func TestANoticeToSomeoneNotYetProvedIsSkipped(t *testing.T) {
+	notProven := &SendError{Status: 403, Code: "not_proven", Message: "recipient has not proven they read this mailbox"}
+	out := refusedSend(notProven, &sendRecord{Kind: sendKindNotice, To: []string{"lee@client.example"}})
+	if out.state != sendSkipped || out.failure != nil || len(out.delivery) != 1 || out.delivery[0].Detail != notProvenDetail {
+		t.Fatalf("notice: %+v", out)
+	}
+	for _, kind := range []string{sendKindReply, sendKindQuestion, sendKindAck} {
+		if out := refusedSend(notProven, &sendRecord{Kind: kind, To: []string{"lee@client.example"}}); out.state != sendFailed || out.failure.Code != CodeRecipientNotAllowed {
+			t.Errorf("%s: %+v", kind, out)
+		}
+	}
+	notOwner := &SendError{Status: 403, Code: "not_owner", Message: "recipient is not an owner of this worker"}
+	if out := refusedSend(notOwner, &sendRecord{Kind: sendKindNotice, To: []string{"x@else.example"}}); out.state != sendFailed || out.failure.Code != CodeRecipientNotAllowed {
+		t.Errorf("not an owner: %+v", out)
+	}
+}

@@ -26,6 +26,7 @@ import (
 //	draft ──discard──▶ discarded
 //	failed ──sendAgain──▶ sending (the same bytes, the same Message-ID)
 //	maybe_sent ──sendAgain{duplicateOk}──▶ a new record, attempt+1, a new Message-ID
+//	sending ──▶ skipped (a notice to someone the edge won't mail yet)
 //
 // "sending" is committed before anything is posted. The driver (runSends)
 // then asks the edge what it knows of the Message-ID (POST /sent/query) before
@@ -59,6 +60,10 @@ const (
 	sendMaybe     = "maybe_sent"
 	sendFailed    = "failed"
 	sendDiscarded = "discarded"
+	// sendSkipped is a notice the edge wouldn't post because its recipient
+	// hasn't emailed the worker yet, so isn't proved to it ("not_proven").
+	// Fount shows the notice anyway; nothing is wrong and nothing is retried.
+	sendSkipped = "skipped"
 
 	// A recipient's delivery, Desktop's DeliveryStatus.
 	deliverySent     = "sent"
@@ -66,6 +71,9 @@ const (
 	deliveryDeferred = "deferred"
 	deliveryMaybe    = "maybe_sent"
 	deliveryNotSent  = "not_sent"
+
+	// notProvenDetail is a skipped notice's delivery detail.
+	notProvenDetail = "hasn't emailed yet"
 
 	// maxSendTries bounds the posts of one record whose recipients the
 	// recipient's server keeps deferring; after it they are deferred.
@@ -464,6 +472,18 @@ func refusedSend(err error, r *sendRecord) sendOutcome {
 	case 403:
 		msg := strings.ToLower(se.Message)
 		switch {
+		case se.Code == "not_proven" && r.Kind == sendKindNotice:
+			// The edge mails only owners who have sent it signed mail; a
+			// requester or member who hasn't yet sees notices in Fount.
+			out := sendOutcome{state: sendSkipped}
+			for _, to := range r.To {
+				out.delivery = append(out.delivery, delivered{Address: to, Status: deliveryNotSent, Detail: notProvenDetail})
+			}
+			return out
+		case se.Code == "not_proven" || se.Code == "not_owner":
+			// A reply, question or acknowledgement goes only to someone who
+			// emailed, so the edge has them proved: this shouldn't happen.
+			return final(CodeRecipientNotAllowed)
 		case strings.Contains(msg, "lapse"):
 			return final(CodeMailLapsed)
 		case strings.Contains(msg, "pause"):
