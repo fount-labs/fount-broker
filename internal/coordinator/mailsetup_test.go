@@ -38,7 +38,7 @@ func vectorSetup() MailSetup {
 		},
 		Instructions:   "Answer client questions.\nBe brief.",
 		Worker:         json.RawMessage(`{"address":"ap.smith@fountbox.com","name":"ap.smith","schema":2}`),
-		Reply:          SetupReply{Mode: modeFullOwner, Owner: "dana@example.com", Firm: "Smith CPA"},
+		Reply:          SetupReply{Mode: modeFull, SignOff: true, Owner: "dana@example.com", Firm: "Smith CPA", AcceptDisclosure: true},
 		AutoRun:        true,
 		Acknowledge:    false,
 		RoutingVersion: 2,
@@ -134,7 +134,9 @@ func TestASealedSetupRoundTripsAndIsChecked(t *testing.T) {
 	for name, change := range map[string]func(*MailSetup){
 		"no mode, as nothing is preselected": func(s *MailSetup) { s.Reply = SetupReply{} },
 		"an unknown mode":                    func(s *MailSetup) { s.Reply.Mode = "off" },
-		"full_owner without an owner":        func(s *MailSetup) { s.Reply.Owner = "" },
+		"full_owner, gone":                   func(s *MailSetup) { s.Reply.Mode = "full_owner" },
+		"full without sign-off":              func(s *MailSetup) { s.Reply.SignOff = false },
+		"full without the disclosure":        func(s *MailSetup) { s.Reply.AcceptDisclosure = false },
 		"an owner who isn't a requester":     func(s *MailSetup) { s.Reply.Owner = "zoe@example.com" },
 		"a worker's address as requester":    func(s *MailSetup) { s.Requesters[1].Address = "ar.smith@fountbox.com" },
 		"a requester twice":                  func(s *MailSetup) { s.Requesters[1].Address = "Dana@Example.com" },
@@ -213,7 +215,8 @@ func TestOnlyAnAdminSetsUpAWorkersMail(t *testing.T) {
 		instructions, _ = tr.Read(instructionsPath)
 		return nil
 	})
-	if rs.Mode != modeFullOwner || rs.Owner != "dana@example.com" || rs.Firm != "Smith CPA" || rs.Revision != 1 {
+	if rs.V != replySettingsV || rs.Mode != modeFull || !rs.SignOff || rs.Owner != "dana@example.com" || rs.Firm != "Smith CPA" || rs.Revision != 1 ||
+		rs.Disclosure == nil || rs.Disclosure.Device == "" || rs.Disclosure.At.IsZero() {
 		t.Errorf("reply settings: %+v", rs)
 	}
 	if worker["name"] != "ap.smith" || string(instructions) != setup.Instructions {

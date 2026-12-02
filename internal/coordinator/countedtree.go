@@ -295,7 +295,8 @@ func stopRestoredWork(st *State, owed map[string]pendingMail, owedBy map[string]
 // noteTakenAway marks t's change counted when data, about to replace the
 // worker's mail or reply settings at path, takes away what they allowed: a
 // requester removed or their automatic runs turned off, automatic runs
-// turned off, mail paused, the reply mode lowered or its owner changed.
+// turned off, mail paused, the reply settings letting out less or their
+// owner changed.
 func (t *Tree) noteTakenAway(path string, data []byte) error {
 	switch path {
 	case mailSettingsPath:
@@ -319,7 +320,8 @@ func (t *Tree) noteTakenAway(path string, data []byte) error {
 		if err := json.Unmarshal(data, &now); err != nil {
 			return err
 		}
-		if defaultModeRank(now.Mode) < defaultModeRank(was.Mode) || was.Owner != "" && now.Owner != was.Owner {
+		now.normalize()
+		if now.rank() < was.rank() || was.Owner != "" && now.Owner != was.Owner {
 			t.countChange()
 		}
 	}
@@ -336,19 +338,6 @@ func droppedRequester(was, now []Requester) bool {
 		}
 	}
 	return false
-}
-
-// defaultModeRank orders the worker's default modes by what they let out.
-func defaultModeRank(mode string) int {
-	switch mode {
-	case modeNotify:
-		return 1
-	case modeFullOwner:
-		return 2
-	case modeFull:
-		return 3
-	}
-	return 0
 }
 
 // dropAsks cancels a draft's approval emails, which the vault counts.

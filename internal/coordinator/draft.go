@@ -18,12 +18,12 @@ import (
 // Message-ID derived from the draft id, its draft_rev and the attempt, with the
 // footer (decision 13). Approving sends exactly those bytes.
 //
-// Reply modes (decision 7) are the worker's: Notify, Full, or Full for the
-// owner and Notify for everyone else. A participant's mode is the worker's
-// for them, a thread's the lowest of its participants', and setThreadReplyMode
-// lowers one thread. Notices (decision 8) follow the mode: under Notify the
-// owner hears what's waiting without content; when the owner is on Full they
-// get the draft itself, which they can approve by replying (sendapproval.go).
+// How finished work reaches people is one setting per worker (permissions.md
+// §5, 2026-12-01): notify, where results stay in Fount, or full, by email,
+// with signOff saying a reviewer approves each reply first. Every thread on
+// the worker uses it. Notices (decision 8) follow it: under notify each
+// reviewer hears what's waiting without content; under full they get the
+// draft itself, which they can approve by replying (sendapproval.go).
 
 const (
 	entryDraft = "draft"
@@ -34,12 +34,11 @@ const (
 
 	draftContentResult = "result"
 
-	modeOff       = "off"
-	modeNotify    = "notify"
-	modeFull      = "full"
-	modeFullOwner = "full_owner"
+	modeNotify = "notify"
+	modeFull   = "full"
 
 	replySettingsPath = prefixMailRecord + "reply.json"
+	replySettingsV    = 2
 )
 
 // draftEntry is a draft reply on its thread entry, kind "draft".
@@ -104,76 +103,96 @@ type decidedBy struct {
 	Via string    `json:"via"`
 }
 
-// replySettings are the worker's reply mode (decision 7), the owner's
-// address, which notices go to and approval emails come from, and the firm's
-// name for the footer. Revision is setDefaultMode's base.
+// replySettings are how the worker's finished work reaches people
+// (permissions.md §5): Mode, notify or full, and for full SignOff; the
+// owner's address, which notices go to first; and the firm's name for the
+// footer. Revision is setReplyMode's base. Lowered is the revision at which
+// they last let out less: approval emails asked before it no longer count.
+// Disclosure is when and on which device email replies were last accepted.
 type replySettings struct {
-	Mode     string `json:"mode"`
-	Owner    string `json:"owner,omitempty"`
-	Firm     string `json:"firm,omitempty"`
-	Revision uint64 `json:"revision"`
+	V          int              `json:"v"`
+	Mode       string           `json:"mode"`
+	SignOff    bool             `json:"signOff"`
+	Owner      string           `json:"owner,omitempty"`
+	Firm       string           `json:"firm,omitempty"`
+	Revision   uint64           `json:"revision"`
+	Lowered    uint64           `json:"lowered,omitempty"`
+	Disclosure *replyDisclosure `json:"disclosure,omitempty"`
+}
+
+type replyDisclosure struct {
+	At     time.Time `json:"at"`
+	Device string    `json:"device"`
 }
 
 func loadReplySettings(t *Tree) (*replySettings, error) {
 	rs := &replySettings{}
 	_, err := readJSON(t, replySettingsPath, rs)
+	rs.normalize()
 	return rs, err
 }
 
-// modeOf is address's reply mode. A worker whose mode was never chosen is on
-// Notify: nothing leaves with content until someone chooses.
-func (rs *replySettings) modeOf(address string) string {
-	switch rs.Mode {
-	case modeFull:
-		return modeFull
-	case modeFullOwner:
-		if rs.Owner != "" && strings.EqualFold(address, rs.Owner) {
-			return modeFull
+// normalize reads settings from before v2, when a mode was per requester
+// and per thread: full and full_owner were reviewed by email, so they are
+// full with sign-off; off, unset and notify are notify. A worker whose mode
+// was never chosen is on notify: nothing leaves with content until someone
+// chooses.
+func (rs *replySettings) normalize() {
+	if rs.V < replySettingsV {
+		full := rs.Mode == modeFull || rs.Mode == "full_owner"
+		rs.V, rs.Mode, rs.SignOff = replySettingsV, modeNotify, false
+		if full {
+			rs.Mode, rs.SignOff = modeFull, true
 		}
 	}
-	return modeNotify
+	if rs.Mode != modeFull {
+		rs.Mode, rs.SignOff = modeNotify, false
+	}
+}
+
+// replyRank orders settings by what they let out without a person in Fount.
+func replyRank(mode string, signOff bool) int {
+	switch {
+	case mode == modeFull && !signOff:
+		return 3
+	case mode == modeFull:
+		return 2
+	}
+	return 1
+}
+
+func (rs *replySettings) rank() int {
+	return replyRank(rs.Mode, rs.SignOff)
+}
+
+// set moves rs to mode and signOff at the next revision, or says why not.
+// Letting out more needs the disclosure accepted on device, which is kept;
+// letting out less marks the revision Lowered. Email without sign-off waits
+// for phase 3 (docs/plans/one-reply-mode.md in the Fount repo).
+func (rs *replySettings) set(mode string, signOff, acceptDisclosure bool, device string, now time.Time) OpCode {
+	if mode != modeFull {
+		signOff = false
+	}
+	if mode == modeFull && !signOff {
+		return CodeSignOffRequired
+	}
+	was, next := rs.rank(), replyRank(mode, signOff)
+	if next > was && !acceptDisclosure {
+		return CodeNeedsDisclosure
+	}
+	rs.V, rs.Mode, rs.SignOff = replySettingsV, mode, signOff
+	rs.Revision++
+	switch {
+	case next > was:
+		rs.Disclosure = &replyDisclosure{At: now, Device: device}
+	case next < was:
+		rs.Lowered = rs.Revision
+	}
+	return ""
 }
 
 func (rs *replySettings) firm(mb *Mailbox) string {
 	return cmp.Or(rs.Firm, mb.Address)
-}
-
-func modeRank(mode string) int {
-	switch mode {
-	case modeNotify:
-		return 1
-	case modeFull:
-		return 2
-	}
-	return 0
-}
-
-func lowerMode(a, b string) string {
-	if modeRank(a) <= modeRank(b) {
-		return a
-	}
-	return b
-}
-
-// derivedMode is the lowest participant's mode, off with none.
-func (rs *replySettings) derivedMode(th *threadRecord) string {
-	if len(th.Participants) == 0 {
-		return modeOff
-	}
-	mode := modeFull
-	for _, p := range th.Participants {
-		mode = lowerMode(mode, rs.modeOf(p))
-	}
-	return mode
-}
-
-// modeInForce is the derived mode, lowered by setThreadReplyMode.
-func (rs *replySettings) modeInForce(th *threadRecord) string {
-	mode := rs.derivedMode(th)
-	if th.ModeSet != "" {
-		mode = lowerMode(mode, th.ModeSet)
-	}
-	return mode
 }
 
 func (th *threadRecord) pendingDraft() bool {
@@ -273,14 +292,6 @@ func (c *Coordinator) afterFollow(t *Tree, th *threadRecord, now time.Time) (boo
 		return false, err
 	}
 	rev, changed := th.Revision+1, false
-	if mode := rs.modeInForce(th); mode != cmp.Or(th.ReplyMode, modeOff) {
-		if th.ReplyMode != "" && modeRank(mode) < modeRank(th.ReplyMode) {
-			if err := th.event(rev, now, "mode_dropped", map[string]string{"from": th.ReplyMode, "to": mode}); err != nil {
-				return false, err
-			}
-		}
-		th.ReplyMode, changed = mode, true
-	}
 	for i := 0; i < len(th.Entries); i++ {
 		e := th.Entries[i]
 		if e.Kind != entryTurn || e.State != turnDone || strings.TrimSpace(e.Text) == "" || th.draftFor(e.JobID) != nil || th.asked(e.JobID) {
@@ -299,7 +310,7 @@ func (c *Coordinator) afterFollow(t *Tree, th *threadRecord, now time.Time) (boo
 			}
 		}
 	}
-	if cmp.Or(th.ReplyMode, modeOff) != modeOff {
+	if len(th.Participants) > 0 {
 		for _, e := range th.Entries {
 			if e.Kind == entryQuestion && e.State == questionOpen {
 				if err := c.problemNotice(t, th.WorkerID, th.ID, noticeQuestion, e.ID, now); err != nil {
@@ -378,9 +389,6 @@ func (c *Coordinator) makeDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *repl
 		return false, err
 	}
 	th.supersede(t, id)
-	if th.ReplyMode == modeOff {
-		return true, nil
-	}
 	return true, c.draftNotice(t, th, mb, rs, id, d, now)
 }
 
@@ -460,10 +468,11 @@ var noticeText = map[string][2]string{
 }
 
 // problemNotice tells every reviewer about kind on a thread, once per ref.
-// The owner's notice keeps the id it had before others got one.
+// The owner's notice keeps the id it had before others got one. A worker
+// with no owner still tells its members.
 func (c *Coordinator) problemNotice(t *Tree, workerID, threadID, kind, ref string, now time.Time) error {
 	rs, err := loadReplySettings(t)
-	if err != nil || rs.Owner == "" {
+	if err != nil {
 		return err
 	}
 	mb, err := loadMailbox(t)
@@ -513,8 +522,8 @@ func (c *Coordinator) sendNoticeTo(t *Tree, th *threadRecord, mb *Mailbox, rs *r
 }
 
 // draftNotice tells every reviewer a draft is waiting (decision 27), each
-// once per draft_rev, in their own mode: the approval email to one on Full,
-// otherwise a notice without content. The reviewers are reviewers().
+// once per draft_rev: under full the approval email, under notify a notice
+// without content. The reviewers are reviewers().
 func (c *Coordinator) draftNotice(t *Tree, th *threadRecord, mb *Mailbox, rs *replySettings, draftID string, d *draftEntry, now time.Time) error {
 	s, err := loadMailSettings(t)
 	if err != nil {
@@ -529,7 +538,7 @@ func (c *Coordinator) draftNotice(t *Tree, th *threadRecord, mb *Mailbox, rs *re
 		if t.Has(sendPath(id)) {
 			continue
 		}
-		if rs.modeOf(to) != modeFull {
+		if rs.Mode != modeFull {
 			err = c.sendNoticeTo(t, th, mb, rs, id, parts, noticeDraft, to, now)
 		} else {
 			err = c.askApproval(t, th, mb, rs, id, draftID, d, to, s.requester(to) != nil, now)

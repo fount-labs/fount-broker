@@ -1,7 +1,6 @@
 package coordinator
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -11,15 +10,13 @@ import (
 )
 
 // The draft and sending operations (thread-operations.md §5, §4.3), and the
-// worker's reply mode. Roles are opRoles' (members.go): approveDraft,
-// discardDraft and sendAgain are a reviewer's; setThreadReplyMode and
-// setDefaultMode an admin's.
+// worker's reply settings. Roles are opRoles' (members.go): approveDraft,
+// discardDraft and sendAgain are a reviewer's; setReplyMode an admin's.
 //
-//	approveDraft        {draftId, draftRev, text?, attachments?, changes?, hash?, editingOk?}
-//	discardDraft        {draftId}
-//	sendAgain           {sentId, duplicateOk?}
-//	setThreadReplyMode  {mode}
-//	setDefaultMode      {mode, owner?, firm?, baseRevision}   a worker operation
+//	approveDraft  {draftId, draftRev, text?, attachments?, changes?, hash?, editingOk?}
+//	discardDraft  {draftId}
+//	sendAgain     {sentId, duplicateOk?}
+//	setReplyMode  {mode, signOff, owner?, firm?, baseRevision, acceptDisclosure?}   a worker operation
 //
 // approveDraft names the draft_rev it approves (decision 5): a stale one is
 // DRAFT_CHANGED. With text or attachments that differ from the draft's, the
@@ -32,7 +29,8 @@ const (
 	CodeParticipantsChanged OpCode = "PARTICIPANTS_CHANGED"
 	CodeAlreadySent         OpCode = "ALREADY_SENT"
 	CodeAlreadyDiscarded    OpCode = "ALREADY_DISCARDED"
-	CodeModeAbove           OpCode = "MODE_ABOVE_PARTICIPANTS"
+	CodeNeedsDisclosure     OpCode = "NEEDS_DISCLOSURE"
+	CodeSignOffRequired     OpCode = "SIGN_OFF_REQUIRED"
 	CodeMaybeSent           OpCode = "MAYBE_SENT"
 	CodeSending             OpCode = "SENDING"
 	CodeSendFailed          OpCode = "SEND_FAILED"
@@ -54,7 +52,8 @@ func init() {
 		CodeParticipantsChanged: "Who's on this thread changed. Check the recipients and send again.",
 		CodeAlreadySent:         "This was already sent.",
 		CodeAlreadyDiscarded:    "This draft was already discarded.",
-		CodeModeAbove:           "A thread can't be on a higher reply mode than the people on it.",
+		CodeNeedsDisclosure:     "Read and accept what email replies send, then save again.",
+		CodeSignOffRequired:     "Replies without sign-off aren't available yet.",
 		CodeMaybeSent:           "Fount lost Fount Mail's answer, so this may have been sent. Check with the recipients before sending again.",
 		CodeSending:             "This email is still being sent.",
 		CodeSendFailed:          "Fount Mail didn't send this email.",
@@ -99,11 +98,6 @@ type sendAgainArgs struct {
 	DuplicateOK bool   `json:"duplicateOk,omitempty"`
 }
 
-type threadModeArgs struct {
-	Mode string `json:"mode"`
-	base uint64
-}
-
 // draftOp is an operation of this file, applied to its thread at rev.
 type draftOp interface {
 	applyDraft(c *Coordinator, t *Tree, th *threadRecord, device string, rev uint64, now time.Time) ([]string, effects, error)
@@ -139,16 +133,6 @@ func parseDraftThreadOp(env opEnvelope) (any, bool, error) {
 			return nil, true, err
 		}
 		return a, true, checkID("sent", a.SentID)
-	case "setThreadReplyMode":
-		var a threadModeArgs
-		if err := decodeArgs(env.Args, &a); err != nil {
-			return nil, true, err
-		}
-		a.base = env.BaseRevision
-		if a.Mode != modeOff && a.Mode != modeNotify && a.Mode != modeFull {
-			return nil, true, fmt.Errorf("%w: mode is off, notify or full", ErrInvalid)
-		}
-		return a, true, nil
 	}
 	return parseClaimOp(env)
 }
@@ -174,10 +158,10 @@ func (th *threadRecord) mailSince(base uint64) bool {
 	return slices.ContainsFunc(th.Entries, func(e threadEntry) bool { return e.Kind == entryMail && e.Rev > base })
 }
 
-// peopleSince says th's participants or reply mode changed after base.
+// peopleSince says th's participants changed after base.
 func (th *threadRecord) peopleSince(base uint64) bool {
 	return slices.ContainsFunc(th.Entries, func(e threadEntry) bool {
-		return e.Kind == entryEvent && e.Rev > base && (e.Code == "requester_added" || e.Code == "mode_dropped" || e.Code == "mode_changed")
+		return e.Kind == entryEvent && e.Rev > base && e.Code == "requester_added"
 	})
 }
 
@@ -406,61 +390,33 @@ func (a sendAgainArgs) applyDraft(c *Coordinator, t *Tree, th *threadRecord, dev
 	return []string{e.ID}, effects{mail: true}, nil
 }
 
-// setThreadReplyMode is §5.10's lowering of one thread: below the mode its
-// participants derive, or back to it, never above it.
-func (a threadModeArgs) applyDraft(c *Coordinator, t *Tree, th *threadRecord, _ string, rev uint64, now time.Time) ([]string, effects, error) {
-	if th.peopleSince(a.base) {
-		return nil, effects{}, refusal{code: CodeParticipantsChanged}
-	}
-	rs, err := loadReplySettings(t)
-	if err != nil {
-		return nil, effects{}, err
-	}
-	derived := rs.derivedMode(th)
-	if modeRank(a.Mode) > modeRank(derived) {
-		return nil, effects{}, refusal{code: CodeModeAbove, detail: map[string]string{"mode": derived}}
-	}
-	from := cmp.Or(th.ReplyMode, modeOff)
-	th.ModeSet = a.Mode
-	if a.Mode == derived {
-		th.ModeSet = ""
-	}
-	th.ReplyMode = rs.modeInForce(th)
-	if modeRank(th.ReplyMode) < modeRank(from) {
-		t.countChange()
-	}
-	if th.ReplyMode != from {
-		if err := th.event(rev, now, "mode_changed", map[string]string{"from": from, "to": th.ReplyMode}); err != nil {
-			return nil, effects{}, err
-		}
-	}
-	return nil, effects{}, nil
-}
+// The worker's reply settings: setReplyMode.
 
-// The worker's reply mode: setDefaultMode.
-
-type defaultModeArgs struct {
-	Mode         string `json:"mode"`
-	Owner        string `json:"owner,omitempty"`
-	Firm         string `json:"firm,omitempty"`
-	BaseRevision uint64 `json:"baseRevision"`
+type replyModeArgs struct {
+	Mode             string `json:"mode"`
+	SignOff          bool   `json:"signOff"`
+	Owner            string `json:"owner,omitempty"`
+	Firm             string `json:"firm,omitempty"`
+	BaseRevision     uint64 `json:"baseRevision"`
+	AcceptDisclosure bool   `json:"acceptDisclosure,omitempty"`
 }
 
 const maxFirmChars = 120
 
-// applyDefaultMode is setDefaultMode: the mode chosen when the worker is made
-// (decision 7), the owner whose address notices go to, and the firm the
-// footer names. The owner must be a requester: the edge sends only to them.
-func (c *Coordinator) applyDefaultMode(device, workerID string, env workerOpEnvelope) (OpResult, error) {
+// applyReplyMode is setReplyMode: how finished work reaches people
+// (permissions.md §5), the owner whose address notices go to first, and the
+// firm the footer names. The owner must be a requester: the edge sends only
+// to them. Letting out more needs the disclosure accepted (replySettings.set).
+func (c *Coordinator) applyReplyMode(device, workerID string, env workerOpEnvelope) (OpResult, error) {
 	if err := checkID("op", env.OpID); err != nil {
 		return OpResult{}, err
 	}
-	var a defaultModeArgs
+	var a replyModeArgs
 	if err := decodeArgs(env.Args, &a); err != nil {
 		return OpResult{}, err
 	}
-	if a.Mode != modeNotify && a.Mode != modeFull && a.Mode != modeFullOwner {
-		return OpResult{}, fmt.Errorf("%w: mode is notify, full or full_owner", ErrInvalid)
+	if a.Mode != modeNotify && a.Mode != modeFull {
+		return OpResult{}, fmt.Errorf("%w: mode is notify or full", ErrInvalid)
 	}
 	a.Firm = strings.Join(strings.Fields(a.Firm), " ")
 	if len([]rune(a.Firm)) > maxFirmChars {
@@ -501,11 +457,11 @@ func (c *Coordinator) applyDefaultMode(device, workerID string, env workerOpEnve
 				return nil
 			}
 		}
-		if a.Mode == modeFullOwner && owner == "" {
-			return fmt.Errorf("%w: full_owner needs the owner's address", ErrInvalid)
+		if code := rs.set(a.Mode, a.SignOff, a.AcceptDisclosure, device, time.Now().UTC()); code != "" {
+			result = refused(rs.Revision, code)
+			return nil
 		}
-		rs.Mode, rs.Owner, rs.Firm = a.Mode, owner, a.Firm
-		rs.Revision++
+		rs.Owner, rs.Firm = owner, a.Firm
 		result = OpResult{OK: true, Revision: rs.Revision}
 		ops[env.OpID] = loggedOp{ArgsHash: hash, Revision: rs.Revision, Result: result, At: time.Now().UTC()}
 		if err := writeJSON(t, replySettingsPath, rs); err != nil {

@@ -161,6 +161,12 @@ type sendRig struct {
 	mb   Mailbox
 }
 
+// replyArgs are setReplyMode's args for mode, with sign-off on full, the
+// disclosure accepted and Acme as the firm.
+func replyArgs(mode, owner string) replyModeArgs {
+	return replyModeArgs{Mode: mode, SignOff: mode == modeFull, Owner: owner, Firm: "Acme", AcceptDisclosure: true}
+}
+
 func newSendRig(t *testing.T, mode string) *sendRig {
 	t.Helper()
 	return sendRigOn(t, newMailRig(t, MailConfig{Send: true}), mode)
@@ -182,8 +188,8 @@ func sendRigOn(t *testing.T, r *mailRig, mode string) *sendRig {
 		delete(p, "question")
 	}))
 	w, mb := r.worker()
-	if res := r.workerOp(w.ID, "op_mode", "setDefaultMode", defaultModeArgs{Mode: mode, Owner: "dana@example.com", Firm: "Acme"}); !res.OK {
-		t.Fatalf("setDefaultMode: %+v", res)
+	if res := r.workerOp(w.ID, "op_mode", "setReplyMode", replyArgs(mode, "dana@example.com")); !res.OK {
+		t.Fatalf("setReplyMode: %+v", res)
 	}
 	return &sendRig{mailRig: r, send: se, w: w, mb: mb}
 }
@@ -575,29 +581,6 @@ func TestTheAcknowledgementGoesOnceByEdgeID(t *testing.T) {
 	acks := r.send.sentTo("dana@example.com", "Re: Q3 close")
 	if len(acks) != 1 || !strings.Contains(string(r.send.raw[acks[0]]), "Received. We'll reply after review.") {
 		t.Fatalf("acks %v", acks)
-	}
-}
-
-func TestSetThreadReplyModeOnlyLowers(t *testing.T) {
-	r := newSendRig(t, modeNotify)
-	th, _ := r.drafted()
-	op := func(id, mode string) OpResult {
-		raw, _ := json.Marshal(map[string]string{"mode": mode})
-		th, _ = r.c.thread(anyDevice, r.w.ID, th.ID)
-		res, err := r.c.applyThreadOp(anyDevice, r.w.ID, th.ID, opEnvelope{OpID: id, ThreadID: th.ID, BaseRevision: th.Revision, Kind: "setThreadReplyMode", Args: raw})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return res
-	}
-	if res := op("op_up", modeFull); res.OK || res.Code != CodeModeAbove {
-		t.Fatalf("raising: %+v", res)
-	}
-	if res := op("op_down", modeOff); !res.OK {
-		t.Fatalf("lowering: %+v", res)
-	}
-	if th, _ := r.c.thread(anyDevice, r.w.ID, th.ID); th.header().ReplyMode != modeOff {
-		t.Fatalf("mode %s", th.header().ReplyMode)
 	}
 }
 

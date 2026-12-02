@@ -193,7 +193,7 @@ func TestChangesSinceARevision(t *testing.T) {
 		}
 	}
 	got, _ := json.Marshal(th.changes(2))
-	want := `{"full":false,"revision":3,"header":{"id":"thr_1","revision":3,"worker":{"name":"","address":""},"subject":"Close Acme","status":"idle","replyMode":"off","participants":[],"viewers":[],"sessionId":null},` +
+	want := `{"full":false,"revision":3,"header":{"id":"thr_1","revision":3,"worker":{"name":"","address":""},"subject":"Close Acme","status":"idle","replyMode":"notify","signOff":false,"participants":[],"viewers":[],"sessionId":null},` +
 		`"entries":[{"id":"` + th.Entries[1].ID + `","seq":2,"rev":3,"at":"2026-11-18T09:00:00Z","kind":"agent-turn","jobId":"j_1","steps":[],"files":[{"name":"memo.md","path":"threads/thr_1/outputs/j_1/memo.md"}]}]}`
 	if string(got) != want {
 		t.Errorf("changes:\n got %s\nwant %s", got, want)
@@ -525,8 +525,8 @@ func TestOperationsThatArentHereOrArentRight(t *testing.T) {
 			t.Errorf("%s %s: %v, want %v", tc.env.Kind, tc.env.Args, err, tc.want)
 		}
 	}
-	if _, err := c.applyWorkerOp(anyDevice, w.ID, workerOpEnvelope{OpID: "op_1", Kind: "setRequesterMode", Args: json.RawMessage(`{}`)}); !errors.Is(err, ErrUnsupported) {
-		t.Errorf("setRequesterMode: %v", err)
+	if _, err := c.applyWorkerOp(anyDevice, w.ID, workerOpEnvelope{OpID: "op_1", Kind: "removeRequester", Args: json.RawMessage(`{}`)}); !errors.Is(err, ErrUnsupported) {
+		t.Errorf("removeRequester: %v", err)
 	}
 	if _, err := c.applyWorkerOp(anyDevice, "w_nope", workerOpEnvelope{OpID: "op_1", Kind: "startThread", Args: noteJSON("hi")}); !errors.Is(err, ErrNoWorker) {
 		t.Errorf("no worker: %v", err)
@@ -562,7 +562,7 @@ func TestThreadsThroughTheAPI(t *testing.T) {
 
 	code, view := do(t, srv, "GET", base+"/threads/"+tid, "")
 	entries, _ := view["entries"].([]any)
-	if code != 200 || view["id"] != tid || view["replyMode"] != "off" || len(entries) != 2 {
+	if code != 200 || view["id"] != tid || view["replyMode"] != "notify" || view["signOff"] != false || len(entries) != 2 {
 		t.Fatalf("get: %d %v", code, view)
 	}
 	if e := entries[1].(map[string]any); e["kind"] != "agent-turn" || e["live"] != true {
@@ -595,7 +595,7 @@ func TestThreadsThroughTheAPI(t *testing.T) {
 		{"GET", "/v0/workers/w_nope/threads", "", 404},
 		{"POST", base + "/threads/" + tid + "/ops", `{"opId":"op_4","threadId":"` + tid + `","baseRevision":2,"kind":"keepFileAsCopy","args":{}}`, 501},
 		{"POST", base + "/threads/" + tid + "/ops", `{"opId":"op_4","threadId":"` + tid + `","baseRevision":2,"kind":"sendNote","args":{"text":"x"},"extra":1}`, 400},
-		{"POST", base + "/ops", `{"opId":"op_4","kind":"setRequesterMode","args":{}}`, 501},
+		{"POST", base + "/ops", `{"opId":"op_4","kind":"removeRequester","args":{}}`, 501},
 		{"POST", "/v0/workers/w_nope/ops", `{"opId":"op_4","kind":"startThread","args":{"text":"x"}}`, 404},
 	} {
 		if code, out := do(t, srv, tc.method, tc.path, tc.body); code != tc.want {

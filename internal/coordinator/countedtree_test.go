@@ -102,8 +102,8 @@ func TestAChangeThatTakesAwayIsCountedBeforeItIsAcknowledged(t *testing.T) {
 	}
 }
 
-// Lowering a thread's reply mode and discarding a draft are counted.
-func TestLoweringAThreadAndDiscardingADraftAreCounted(t *testing.T) {
+// Discarding a draft and lowering the worker's reply settings are counted.
+func TestLoweringRepliesAndDiscardingADraftAreCounted(t *testing.T) {
 	r := newCountedRig(t)
 	s := sendRigOn(t, r.mailRig, modeFull)
 	th, e := s.drafted()
@@ -114,17 +114,13 @@ func TestLoweringAThreadAndDiscardingADraftAreCounted(t *testing.T) {
 	if got := r.v.count().Count; got != before+1 {
 		t.Fatalf("discarding left the vault at %d, from %d", got, before)
 	}
-	if res := r.threadOp(s.w.ID, th.ID, "op_lower", "setThreadReplyMode", map[string]string{"mode": modeOff}); !res.OK {
-		t.Fatalf("setThreadReplyMode: %+v", res)
+	a := replyArgs(modeNotify, "dana@example.com")
+	a.BaseRevision = 1
+	if res := r.workerOp(s.w.ID, "op_default", "setReplyMode", a); !res.OK {
+		t.Fatalf("setReplyMode: %+v", res)
 	}
 	if got := r.v.count().Count; got != before+2 {
-		t.Fatalf("lowering the thread left the vault at %d, from %d", got, before)
-	}
-	if res := r.workerOp(s.w.ID, "op_default", "setDefaultMode", defaultModeArgs{Mode: modeNotify, Owner: "dana@example.com", BaseRevision: 1}); !res.OK {
-		t.Fatalf("setDefaultMode: %+v", res)
-	}
-	if got := r.v.count().Count; got != before+3 {
-		t.Fatalf("lowering the default mode left the vault at %d, from %d", got, before)
+		t.Fatalf("lowering the reply settings left the vault at %d, from %d", got, before)
 	}
 }
 

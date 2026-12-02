@@ -120,6 +120,9 @@ func (c *Coordinator) ExportWorker(device, workerID string) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
+		if err := th.withReply(t); err != nil {
+			return nil, err
+		}
 		if err := addJSON("threads/"+id+".json", th.view()); err != nil {
 			return nil, err
 		}

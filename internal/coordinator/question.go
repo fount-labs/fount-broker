@@ -294,8 +294,7 @@ func (c *Coordinator) resumeJob(th *threadRecord, q *threadEntry, payload json.R
 
 // forwardQuestion is Desktop's forward_question: the question goes to a
 // requester on the thread as a draft, which is sent only once approved.
-// As Desktop does, it's refused on a thread on Full, where the question was
-// already emailed. The draft is questionDraft's (draftquestion.go).
+// It's refused on a worker on full, where questions go by email. The draft is questionDraft's (draftquestion.go).
 func (c *Coordinator) forwardQuestion(t *Tree, th *threadRecord, q *threadEntry, device, to string, rev uint64, now time.Time) ([]string, error) {
 	if q.Forward != nil {
 		return nil, refusal{code: CodeAlreadyForwarded}
@@ -311,7 +310,11 @@ func (c *Coordinator) forwardQuestion(t *Tree, th *threadRecord, q *threadEntry,
 	if !allowed {
 		return nil, refusal{code: CodeRecipientNotAllowed, detail: map[string]string{"to": to}}
 	}
-	if th.replyMode() == modeFull {
+	rs, err := loadReplySettings(t)
+	if err != nil {
+		return nil, err
+	}
+	if rs.Mode == modeFull {
 		return nil, refusal{code: CodeNotNotify}
 	}
 	draft, err := c.questionDraft(t, th, q, to, rev, now)

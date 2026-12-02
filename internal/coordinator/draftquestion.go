@@ -1,7 +1,6 @@
 package coordinator
 
 import (
-	"cmp"
 	"errors"
 	"strings"
 	"time"
@@ -44,8 +43,3 @@ func (c *Coordinator) questionDraft(t *Tree, th *threadRecord, q *threadEntry, t
 	return id, nil
 }
 
-// replyMode is the reply mode in force on th: off, notify or full.
-// A thread with no email side is off.
-func (th *threadRecord) replyMode() string {
-	return cmp.Or(th.ReplyMode, modeOff)
-}

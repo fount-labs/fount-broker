@@ -20,6 +20,13 @@ type teamMailRig struct {
 
 func newTeamMailRig(t *testing.T, mode string) *teamMailRig {
 	t.Helper()
+	return newTeamMailRigOwned(t, mode, "dana@example.com")
+}
+
+// newTeamMailRigOwned is newTeamMailRig with owner as the reply owner, or
+// none when it's empty.
+func newTeamMailRigOwned(t *testing.T, mode, owner string) *teamMailRig {
+	t.Helper()
 	r := genRig(t, MailConfig{Send: true})
 	old := sendBackoff
 	sendBackoff = func(int) time.Duration { return 0 }
@@ -50,8 +57,8 @@ func newTeamMailRig(t *testing.T, mode string) *teamMailRig {
 	if res := r.workerOp(w.ID, "op_auto", "setAutoRun", switchArgs{On: true}); !res.OK {
 		t.Fatalf("setAutoRun: %+v", res)
 	}
-	if res := r.workerOp(w.ID, "op_mode", "setDefaultMode", defaultModeArgs{Mode: mode, Owner: "dana@example.com", Firm: "Acme"}); !res.OK {
-		t.Fatalf("setDefaultMode: %+v", res)
+	if res := r.workerOp(w.ID, "op_mode", "setReplyMode", replyArgs(mode, owner)); !res.OK {
+		t.Fatalf("setReplyMode: %+v", res)
 	}
 	w, _ = r.c.Worker(w.ID)
 	tr.sendRig = &sendRig{mailRig: r, send: se, w: w, mb: mb}
@@ -194,6 +201,20 @@ func TestAReviewerHearsOfDraftsHeldMailAndQuestions(t *testing.T) {
 		if strings.Contains(raw, "Which month?") {
 			t.Fatalf("a question notice has content:\n%s", raw)
 		}
+	}
+}
+
+// A worker with no reply owner still tells its members of a problem.
+func TestAWorkerWithNoOwnerTellsItsMembersOfAProblem(t *testing.T) {
+	r := newTeamMailRigOwned(t, modeNotify, "")
+	r.join()
+	r.edge.coord.LimitNewOwners(0)
+	r.pass()
+	r.edge.deliver(r.mb, email{from: "eve@else.example", to: testWorkerAddr, subject: "Hello"})
+	r.pass()
+	r.pass()
+	if got := r.send.sentTo("maria@example.com", "An email is waiting in Acme"); len(got) != 1 {
+		t.Fatalf("held notices to maria: %v", got)
 	}
 }
 

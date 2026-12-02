@@ -86,10 +86,10 @@ type threadRecord struct {
 	// Jobs is every job run on the thread, with the last state the thread
 	// followed. The job queue is the authority on a job (followJobs).
 	Jobs []threadJob `json:"jobs"`
-	// ReplyMode is the mode in force on a mail thread, and ModeSet the
-	// lower one setThreadReplyMode chose, if any (draft.go).
-	ReplyMode string `json:"replyMode,omitempty"`
-	ModeSet   string `json:"modeSet,omitempty"`
+	// reply is the worker's reply settings, for the header; records from
+	// before one setting per worker also hold replyMode and modeSet, which
+	// are no longer read.
+	reply *replySettings
 }
 
 const (
@@ -488,8 +488,9 @@ type ThreadHeader struct {
 	Worker   WorkerName   `json:"worker"`
 	Subject  string       `json:"subject"`
 	Status   ThreadStatus `json:"status"`
-	// ReplyMode is the mode in force: "off" on a thread with no email side.
+	// ReplyMode and SignOff are the worker's (draft.go's replySettings).
 	ReplyMode    string   `json:"replyMode"`
+	SignOff      bool     `json:"signOff"`
 	Participants []any    `json:"participants"`
 	Viewers      []string `json:"viewers"`
 	SessionID    *string  `json:"sessionId"`
@@ -591,11 +592,24 @@ func (th *threadRecord) summary() ThreadSummary {
 	}
 }
 
+// header is th's header; withReply must have filled in the worker's reply
+// settings, or it says notify.
 func (th *threadRecord) header() ThreadHeader {
+	rs := th.reply
+	if rs == nil {
+		rs = &replySettings{Mode: modeNotify}
+	}
 	return ThreadHeader{
 		ID: th.ID, Revision: th.Revision, Subject: th.Subject, Status: th.Status,
-		ReplyMode: th.replyMode(), Participants: th.participantViews(), Viewers: []string{},
+		ReplyMode: rs.Mode, SignOff: rs.SignOff, Participants: th.participantViews(), Viewers: []string{},
 	}
+}
+
+// withReply reads the worker's reply settings into th, for its header.
+func (th *threadRecord) withReply(t *Tree) error {
+	rs, err := loadReplySettings(t)
+	th.reply = rs
+	return err
 }
 
 func (th *threadRecord) view() ThreadView {
