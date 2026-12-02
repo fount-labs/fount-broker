@@ -46,9 +46,6 @@ type EdgeSignature struct {
 	Unsigned   []string `json:"unsigned,omitempty"`
 	Hash       string   `json:"hash"`
 	Aligned    bool     `json:"aligned"`
-	// RecipientSigned is whether this signature covers the worker's address in
-	// To or Cc. Older edges don't send it.
-	RecipientSigned *bool `json:"recipient_signed,omitempty"`
 }
 
 type EdgeCheckHeaders struct {

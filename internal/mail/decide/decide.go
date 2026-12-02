@@ -78,7 +78,6 @@ type check struct {
 		Error   string `json:"error"`
 	} `json:"from"`
 	DKIM            []signature `json:"dkim"`
-	RecipientSigned bool        `json:"recipient_signed"`
 	DateSkewSeconds *int64      `json:"date_skew_seconds"`
 	Headers         struct {
 		To []string `json:"to"`
@@ -96,10 +95,6 @@ type signature struct {
 	Covers     bool   `json:"covers"`
 	Hash       string `json:"hash"`
 	Aligned    bool   `json:"aligned"`
-	// RecipientSigned is the edge's per-signature answer to whether the
-	// worker's address is in the To or Cc this signature covers. Older edges
-	// don't send it.
-	RecipientSigned *bool `json:"recipient_signed"`
 }
 
 // usable is a signature a request may rest on: it passes, its algorithm and
@@ -110,13 +105,11 @@ func (s signature) usable() bool {
 	return s.Result == "pass" && s.Hash != "" && strong && !s.BodyLength && !s.Testing && s.Covers
 }
 
-// recipientSigned is whether s covers the worker's address in To or Cc. An
-// edge that doesn't say per signature only said it for aligned ones.
-func recipientSigned(c *check, s signature) bool {
-	if s.RecipientSigned != nil {
-		return *s.RecipientSigned
-	}
-	return s.Aligned && c.RecipientSigned
+// recipientSigned is whether s signs the worker's address in To or Cc. A
+// signature that Covers signs To, and Cc when there is one, and every copy
+// of each; the edge leaves a duplicated To or Cc empty in its headers.
+func recipientSigned(s signature, inTo, inCc bool) bool {
+	return s.Covers && (inTo || inCc)
 }
 
 func parse(raw json.RawMessage) (*check, bool) {
@@ -186,8 +179,22 @@ func FirstSigners(messages []Received) map[string]string {
 	return first
 }
 
+// listed is whether address is in list, a tag (local+tag@) included, as the
+// edge routes it.
 func listed(list []string, address string) bool {
-	return slices.ContainsFunc(list, func(a string) bool { return strings.EqualFold(strings.TrimSpace(a), address) })
+	return slices.ContainsFunc(list, func(a string) bool { return strings.EqualFold(withoutTag(strings.TrimSpace(a)), address) })
+}
+
+func withoutTag(address string) string {
+	at := strings.LastIndexByte(address, '@')
+	if at < 0 {
+		return address
+	}
+	local, domain := address[:at], address[at:]
+	if plus := strings.IndexByte(local, '+'); plus >= 0 {
+		local = local[:plus]
+	}
+	return local + domain
 }
 
 // Decide decides one message. automatic is intake's reason the email looks
@@ -248,7 +255,7 @@ func Decide(w Worker, r Received, automatic string, firstSigners map[string]stri
 	}
 	inTo := listed(c.Headers.To, w.Address)
 	inCc := listed(c.Headers.Cc, w.Address)
-	if !recipientSigned(c, sig) || !(inTo || inCc) {
+	if !recipientSigned(sig, inTo, inCc) {
 		return with(NeedsConfirmation, "the email agent's address isn't in a signed To or Cc (Bcc)")
 	}
 	if !inTo {

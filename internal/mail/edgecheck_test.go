@@ -26,10 +26,6 @@ func TestDecodeEdgeCheck(t *testing.T) {
 		b, _ := json.Marshal(m)
 		return b
 	}
-	perSignature := edit(func(m map[string]any) { m["dkim"].([]any)[0].(map[string]any)["recipient_signed"] = true })
-	if c, err := DecodeEdgeCheck(perSignature, raw); err != nil || c.DKIM[0].RecipientSigned == nil || !*c.DKIM[0].RecipientSigned {
-		t.Fatalf("per-signature recipient_signed: %+v %v", c, err)
-	}
 	for name, tc := range map[string]struct {
 		b    []byte
 		want error

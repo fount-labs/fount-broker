@@ -85,7 +85,7 @@ func TestCopiesBlindCopiesAndConfirmEachJobDontRun(t *testing.T) {
 func TestUnsignedStaleOrUnattestedMailNeedsConfirming(t *testing.T) {
 	w := newWorker(dana)
 	unsigned := received("a", 1, checkJSON(t, "dana@example.com", []string{worker}, nil, "h1", func(c map[string]any) {
-		c["dkim"].([]any)[0].(map[string]any)["aligned"] = false
+		c["dkim"], c["aligned"] = []any{}, false
 	}))
 	stale := received("b", 1, checkJSON(t, "dana@example.com", []string{worker}, nil, "h2", func(c map[string]any) {
 		c["date_skew_seconds"] = -(MaxDateAgeSecs + 1)
@@ -159,34 +159,41 @@ const gapps = "example-com.20230601.gappssmtp.com"
 
 // signedByGapps is Dana's mail as Google Workspace without its own DKIM sends
 // it: one passing signature, from the customer's gappssmtp domain, not aligned.
-func signedByGapps(t *testing.T, id, hash string, perSignature *bool) Received {
-	return received(id, 1, checkJSON(t, "dana@example.com", []string{worker}, nil, hash, func(c map[string]any) {
+func signedByGapps(t *testing.T, id, hash string, to []string, edit func(sig map[string]any)) Received {
+	return received(id, 1, checkJSON(t, "dana@example.com", to, nil, hash, func(c map[string]any) {
 		sig := c["dkim"].([]any)[0].(map[string]any)
 		sig["domain"], sig["aligned"] = gapps, false
-		if perSignature != nil {
-			sig["recipient_signed"] = *perSignature
+		if edit != nil {
+			edit(sig)
 		}
 		c["aligned"], c["recipient_signed"] = false, false
 	}))
 }
 
 func TestARecordedNonAlignedSignerRuns(t *testing.T) {
-	yes, no := true, false
 	recorded := newWorker(Requester{Address: "dana@example.com", DKIMDomain: gapps, AutoRun: true})
-	if d := verdictOf(recorded, signedByGapps(t, "a", "h1", &yes)); d.Verdict != Request || d.SignatureHash != "h1" {
+	if d := verdictOf(recorded, signedByGapps(t, "a", "h1", []string{worker}, nil)); d.Verdict != Request || d.SignatureHash != "h1" {
 		t.Fatalf("recorded: %+v", d)
 	}
-	if d := verdictOf(recorded, signedByGapps(t, "b", "h2", &no)); d.Verdict != NeedsConfirmation {
-		t.Fatalf("recipient not signed: %+v", d)
+	if d := verdictOf(recorded, signedByGapps(t, "b", "h2", []string{"x@example.com"}, nil)); d.Verdict != NeedsConfirmation {
+		t.Fatalf("bcc: %+v", d)
 	}
-	// An edge that doesn't say per signature only vouched for aligned ones.
-	if d := verdictOf(recorded, signedByGapps(t, "c", "h3", nil)); d.Verdict != NeedsConfirmation {
-		t.Fatalf("older edge: %+v", d)
+	notCovered := signedByGapps(t, "c", "h3", []string{worker}, func(s map[string]any) { s["covers"] = false })
+	if d := verdictOf(recorded, notCovered); d.Verdict != NeedsConfirmation {
+		t.Fatalf("to not signed: %+v", d)
 	}
 
-	unrecorded := verdictOf(newWorker(dana), signedByGapps(t, "d", "h4", &yes))
+	unrecorded := verdictOf(newWorker(dana), signedByGapps(t, "d", "h4", []string{worker}, nil))
 	if unrecorded.Verdict != NeedsConfirmation || unrecorded.Reason != "signed by "+gapps+", not example.com" {
 		t.Fatalf("unrecorded: %+v", unrecorded)
+	}
+}
+
+func TestATaggedWorkerAddressCounts(t *testing.T) {
+	r := received("a", 1, checkJSON(t, "dana@example.com", []string{"AP+q3@smithcpa.fountbox.com"}, nil, "h1", nil))
+	w := Worker{Address: "ap@smithcpa.fountbox.com", Requesters: []Requester{dana}}
+	if d := verdictOf(w, r); d.Verdict != Request {
+		t.Fatalf("%+v", d)
 	}
 }
 
@@ -210,8 +217,7 @@ func TestOnlyAStrongCoveringSignatureCounts(t *testing.T) {
 }
 
 func TestSignerDomainIsTheSignatureConfirmingRecords(t *testing.T) {
-	yes := true
-	if got := SignerDomain(signedByGapps(t, "a", "h1", &yes).SenderCheck); got != gapps {
+	if got := SignerDomain(signedByGapps(t, "a", "h1", []string{worker}, nil).SenderCheck); got != gapps {
 		t.Fatalf("gapps: %q", got)
 	}
 	both := checkJSON(t, "dana@example.com", []string{worker}, nil, "h1", func(c map[string]any) {
