@@ -336,6 +336,12 @@ func TestAPI(t *testing.T) {
 		{"PUT", "/v0/workers/" + id + "/root/instructions.md", "be brief", 204},
 		{"PUT", "/v0/workers/" + id + "/root/a/%2E%2E/b", "x", 400},
 		{"GET", "/v0/workers/" + id + "/files/root/missing.md", "", 404},
+		{"PUT", "/v0/workers/" + id + "/root/files/ledger.csv", "a,b", 204},
+		{"DELETE", "/v0/workers/" + id + "/root/files/ledger.csv", "", 204},
+		{"GET", "/v0/workers/" + id + "/files/root/files/ledger.csv", "", 404},
+		{"DELETE", "/v0/workers/" + id + "/root/files/ledger.csv", "", 404},
+		{"DELETE", "/v0/workers/" + id + "/root/files/%2E%2E/instructions.md", "", 400},
+		{"GET", "/v0/workers/" + id + "/files/root/instructions.md", "", 200},
 		{"POST", "/v0/workers/" + id + "/jobs", `{"threadId":"t1"}`, 400},
 		{"GET", "/v0/jobs/j_nope", "", 404},
 	} {
