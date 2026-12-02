@@ -35,13 +35,15 @@ type Decision struct {
 	Verdict Verdict
 	// Reason is why, for the user. Empty for a request.
 	Reason string
-	// SignatureHash is the aligned signature's hash, for the replay check, or
-	// empty.
+	// SignatureHash is the hash of the signature that counts, for the replay
+	// check, or empty.
 	SignatureHash string
 }
 
-// Requester is someone whose mail can start a job. DKIMDomain is the d= stored
-// at pairing, or empty.
+// Requester is someone whose mail can start a job. DKIMDomain is the d= their
+// mail must be signed by: their address's domain when typed in, or the domain
+// that signed the held mail confirmed as theirs. Empty (old records) means the
+// From domain.
 type Requester struct {
 	Address    string
 	DKIMDomain string
@@ -85,10 +87,36 @@ type check struct {
 }
 
 type signature struct {
-	Domain  string `json:"domain"`
-	Result  string `json:"result"`
-	Hash    string `json:"hash"`
-	Aligned bool   `json:"aligned"`
+	Domain     string `json:"domain"`
+	Algorithm  string `json:"algorithm"`
+	Result     string `json:"result"`
+	KeyBits    int    `json:"key_bits"`
+	BodyLength bool   `json:"body_length"`
+	Testing    bool   `json:"testing"`
+	Covers     bool   `json:"covers"`
+	Hash       string `json:"hash"`
+	Aligned    bool   `json:"aligned"`
+	// RecipientSigned is the edge's per-signature answer to whether the
+	// worker's address is in the To or Cc this signature covers. Older edges
+	// don't send it.
+	RecipientSigned *bool `json:"recipient_signed"`
+}
+
+// usable is a signature a request may rest on: it passes, its algorithm and
+// key are strong, it has no l= and no t=y key, and it Covers the required
+// fields. It is the edge's Aligned without the From-domain match.
+func (s signature) usable() bool {
+	strong := s.Algorithm == "ed25519-sha256" || s.Algorithm == "rsa-sha256" && s.KeyBits >= 1024
+	return s.Result == "pass" && s.Hash != "" && strong && !s.BodyLength && !s.Testing && s.Covers
+}
+
+// recipientSigned is whether s covers the worker's address in To or Cc. An
+// edge that doesn't say per signature only said it for aligned ones.
+func recipientSigned(c *check, s signature) bool {
+	if s.RecipientSigned != nil {
+		return *s.RecipientSigned
+	}
+	return s.Aligned && c.RecipientSigned
 }
 
 func parse(raw json.RawMessage) (*check, bool) {
@@ -102,15 +130,36 @@ func parse(raw json.RawMessage) (*check, bool) {
 	return &c, true
 }
 
-// alignedSignature is the signature a message's request would rest on: a
-// passing, aligned one for the From domain. It returns -1 when there's none.
-func alignedSignature(c *check) int {
+// signatureFrom is the usable signature whose d= is domain, or -1.
+func signatureFrom(c *check, domain string) int {
 	return slices.IndexFunc(c.DKIM, func(s signature) bool {
-		return s.Aligned && s.Result == "pass" && s.Hash != "" && strings.EqualFold(s.Domain, c.From.Domain)
+		return s.usable() && strings.EqualFold(s.Domain, domain)
 	})
 }
 
-// FirstSigners maps each aligned signature's hash to the first message, by
+// signer is the signature confirming held mail would trust: the aligned one,
+// else the first usable one, or -1.
+func signer(c *check) int {
+	if i := signatureFrom(c, c.From.Domain); i >= 0 && c.From.Domain != "" {
+		return i
+	}
+	return slices.IndexFunc(c.DKIM, signature.usable)
+}
+
+// SignerDomain is the lowercase d= that confirming this held message as its
+// sender's records as their DKIMDomain, or empty when no signature is usable.
+func SignerDomain(raw json.RawMessage) string {
+	c, ok := parse(raw)
+	if !ok {
+		return ""
+	}
+	if i := signer(c); i >= 0 {
+		return strings.ToLower(c.DKIM[i].Domain)
+	}
+	return ""
+}
+
+// FirstSigners maps each usable signature's hash to the first message, by
 // arrival, carrying it. A later message with the same signature is a replay:
 // someone who received the requester's signed mail sent it again, or an SMTP
 // retry delivered it twice (design §11, "Replay").
@@ -125,9 +174,12 @@ func FirstSigners(messages []Received) map[string]string {
 		if !ok {
 			continue
 		}
-		if i := alignedSignature(c); i >= 0 {
-			if _, seen := first[c.DKIM[i].Hash]; !seen {
-				first[c.DKIM[i].Hash] = m.ID
+		for _, s := range c.DKIM {
+			if !s.usable() {
+				continue
+			}
+			if _, seen := first[s.Hash]; !seen {
+				first[s.Hash] = m.ID
 			}
 		}
 	}
@@ -163,9 +215,20 @@ func Decide(w Worker, r Received, automatic string, firstSigners map[string]stri
 		return Decision{Verdict: Held, Reason: "not from an owner"}
 	}
 	requester := w.Requesters[ri]
-	si := alignedSignature(c)
+	want := requester.DKIMDomain
+	if want == "" {
+		want = c.From.Domain
+	}
+	si := signatureFrom(c, want)
 	if si < 0 {
-		return Decision{Verdict: NeedsConfirmation, Reason: "no DKIM signature from the sender's domain"}
+		if other := signer(c); other >= 0 {
+			hash := c.DKIM[other].Hash
+			if first, ok := firstSigners[hash]; ok && first != r.ID {
+				return Decision{Verdict: Ignored, Reason: "a replay of an email already received", SignatureHash: hash}
+			}
+			return Decision{Verdict: NeedsConfirmation, Reason: "signed by " + c.DKIM[other].Domain + ", not " + strings.ToLower(want), SignatureHash: hash}
+		}
+		return Decision{Verdict: NeedsConfirmation, Reason: "no DKIM signature from " + strings.ToLower(want)}
 	}
 	sig := c.DKIM[si]
 	with := func(v Verdict, reason string) Decision {
@@ -173,9 +236,6 @@ func Decide(w Worker, r Received, automatic string, firstSigners map[string]stri
 	}
 	if first, ok := firstSigners[sig.Hash]; ok && first != r.ID {
 		return with(Ignored, "a replay of an email already received")
-	}
-	if requester.DKIMDomain == "" || !strings.EqualFold(requester.DKIMDomain, sig.Domain) {
-		return with(NeedsConfirmation, "signed by "+sig.Domain+", not the domain recorded at pairing")
 	}
 	switch skew := c.DateSkewSeconds; {
 	case skew == nil:
@@ -188,14 +248,14 @@ func Decide(w Worker, r Received, automatic string, firstSigners map[string]stri
 	}
 	inTo := listed(c.Headers.To, w.Address)
 	inCc := listed(c.Headers.Cc, w.Address)
-	if !c.RecipientSigned || !(inTo || inCc) {
+	if !recipientSigned(c, sig) || !(inTo || inCc) {
 		return with(NeedsConfirmation, "the email agent's address isn't in a signed To or Cc (Bcc)")
 	}
 	if !inTo {
 		return with(Context, "the email agent was only copied (Cc)")
 	}
 	if !requester.AutoRun {
-		return with(NeedsConfirmation, "this owner's pairing needs each job confirmed")
+		return with(NeedsConfirmation, "this owner's jobs each need confirming")
 	}
 	return with(Request, "")
 }
