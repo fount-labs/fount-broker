@@ -86,6 +86,8 @@ func checkRequest(method, target string) (*url.URL, error) {
 				ok, listing = method == http.MethodGet, true
 			case len(seg) > 4 && seg[3] == "files":
 				ok = method == http.MethodGet
+			case len(seg) > 5 && seg[3] == "root" && seg[4] == "files":
+				ok = method == http.MethodPut || method == http.MethodDelete
 			case len(seg) > 4 && seg[3] == "root":
 				ok = method == http.MethodPut
 			}

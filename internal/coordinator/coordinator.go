@@ -302,6 +302,25 @@ func (c *Coordinator) putFile(device, workerID, path string, data []byte) error 
 	})
 }
 
+// deleteFile removes a file from the worker's Files, root/files/. A job's
+// pending proposal for it stays; accepting it finds the base gone and asks,
+// as for any file changed since the job was given it.
+func (c *Coordinator) deleteFile(device, workerID, path string) error {
+	if err := checkPath(path); err != nil {
+		return err
+	}
+	if !strings.HasPrefix(path, "files/") {
+		return fmt.Errorf("%s: only the worker's Files can be removed: %w", path, ErrInvalid)
+	}
+	return c.change(workerID, device, func(t *Tree) error {
+		if !t.Has(prefixRoot + path) {
+			return fmt.Errorf("%s: %w", path, ErrNotFound)
+		}
+		t.Remove(prefixRoot + path)
+		return nil
+	})
+}
+
 // ReadFile reads a path from a worker's whole tree, "root/…" included.
 func (c *Coordinator) ReadFile(workerID, path string) ([]byte, error) {
 	return c.readFile(anyDevice, workerID, path)

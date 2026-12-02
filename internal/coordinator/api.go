@@ -20,6 +20,7 @@ import (
 //	POST /v0/workers                      {"account", "dek"?}: take in a worker
 //	GET  /v0/workers/{id}                 the worker, without its key
 //	PUT  /v0/workers/{id}/root/{path...}  write a file into the worker root
+//	DELETE /v0/workers/{id}/root/files/{path...}  remove a file from the worker's Files
 //	GET  /v0/workers/{id}/files?prefix=   list the worker's tree
 //	GET  /v0/workers/{id}/files/{path...} read a file from the tree
 //	POST /v0/workers/{id}/jobs            a JobSpec: queue a job (tests)
@@ -121,6 +122,7 @@ func (a *api) device() string {
 func (a *api) routes(mux router, prefix string) {
 	mux.HandleFunc("GET "+prefix+"/workers/{id}", a.getWorker)
 	mux.HandleFunc("PUT "+prefix+"/workers/{id}/root/{path...}", a.putFile)
+	mux.HandleFunc("DELETE "+prefix+"/workers/{id}/root/files/{path...}", a.deleteFile)
 	mux.HandleFunc("GET "+prefix+"/workers/{id}/files", a.listFiles)
 	mux.HandleFunc("GET "+prefix+"/workers/{id}/files/{path...}", a.getFile)
 	mux.HandleFunc("POST "+prefix+"/workers/{id}/jobs", a.enqueue)
@@ -327,6 +329,18 @@ func (a *api) putFile(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := a.c.putFile(a.device(), r.PathValue("id"), r.PathValue("path"), data); err != nil {
+		fail(rw, statusOf(err), err)
+		return
+	}
+	rw.WriteHeader(http.StatusNoContent)
+}
+
+func (a *api) deleteFile(rw http.ResponseWriter, r *http.Request) {
+	if _, err := a.worker(r); err != nil {
+		fail(rw, statusOf(err), err)
+		return
+	}
+	if err := a.c.deleteFile(a.device(), r.PathValue("id"), "files/"+r.PathValue("path")); err != nil {
 		fail(rw, statusOf(err), err)
 		return
 	}
