@@ -40,8 +40,8 @@ type Tree struct {
 	counted, ledger bool
 }
 
-// countChange marks the change as one that takes something away (a mode
-// lowered, an approval cancelled, a requester removed): the vault counts it
+// countChange marks the change as one that takes something away (mail
+// paused, an approval cancelled, a requester removed): the vault counts it
 // before it is acknowledged, so no disk replay brings back what it took.
 func (t *Tree) countChange() { t.counted = true }
 

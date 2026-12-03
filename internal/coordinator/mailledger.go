@@ -69,15 +69,3 @@ func loadMailLedger(t *Tree) (*mailLedger, error) {
 	}
 	return l, nil
 }
-
-// jobsSince counts the jobs mail started by itself after since, all of them
-// or sender's.
-func (l *mailLedger) jobsSince(since time.Time, sender string) int {
-	n := 0
-	for _, a := range l.Acted {
-		if a.Outcome == outcomeJob && a.At.After(since) && (sender == "" || a.Sender == sender) {
-			n++
-		}
-	}
-	return n
-}

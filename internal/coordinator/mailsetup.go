@@ -66,7 +66,8 @@ type MailSetup struct {
 	// Reply is setReplyMode's args, without a base revision: chosen when
 	// the worker is made, with nothing preselected (decision 7).
 	Reply SetupReply `json:"reply"`
-	// AutoRun turns the worker's automatic runs on from now.
+	// AutoRun is from old Desktops and ignored: a requester's mail always
+	// runs (permissions.md decision 11).
 	AutoRun bool `json:"autoRun"`
 	// Acknowledge sends the fixed acknowledgement (decision 8).
 	Acknowledge bool `json:"acknowledge"`
@@ -86,8 +87,8 @@ type SetupRequester struct {
 	AutoRun    bool   `json:"autoRun"`
 }
 
-// SetupReply is the worker's reply settings (draft.go): notify, or full
-// with signOff, which needs the disclosure accepted; the owner (a
+// SetupReply is the worker's reply settings (draft.go). Mode, SignOff and
+// AcceptDisclosure are from old Desktops and ignored; the owner (a
 // requester) whose address notices go to first; and the firm footers name.
 type SetupReply struct {
 	Mode             string `json:"mode"`
@@ -175,11 +176,8 @@ func (s *MailSetup) check() error {
 		return fmt.Errorf("%w: worker.json is %s's, not %s's", ErrInvalid, named.Address, s.Mailbox.Address)
 	}
 	r := &s.Reply
-	if r.Mode != modeNotify && r.Mode != modeFull {
+	if !validReplyMode(r.Mode) {
 		return fmt.Errorf("%w: the reply mode is notify or full", ErrInvalid)
-	}
-	if code := (&replySettings{V: replySettingsV, Mode: modeNotify}).set(r.Mode, r.SignOff, r.AcceptDisclosure, "", time.Time{}); code != "" {
-		return fmt.Errorf("%w: %s", ErrInvalid, opMessages[code])
 	}
 	r.Firm = strings.Join(strings.Fields(r.Firm), " ")
 	if len([]rune(r.Firm)) > maxFirmChars {
@@ -316,7 +314,7 @@ func writeMailSetup(t *Tree, s *MailSetup, device string, now time.Time) error {
 	ms.RoutingUnsent = s.RoutingVersion == 0 && len(ms.Requesters) > 0
 	ms.RoutingVersion = max(ms.RoutingVersion, s.RoutingVersion)
 	if s.AutoRun != ms.AutoRun {
-		ms.AutoRun, ms.AutoRunSince = s.AutoRun, now
+		ms.AutoRun = s.AutoRun
 		ms.AutoRunRev++
 	}
 	if s.Acknowledge != ms.Acknowledge {
@@ -330,9 +328,7 @@ func writeMailSetup(t *Tree, s *MailSetup, device string, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	if code := rs.set(s.Reply.Mode, s.Reply.SignOff, s.Reply.AcceptDisclosure, device, now); code != "" {
-		return fmt.Errorf("%w: %s", ErrInvalid, opMessages[code])
-	}
+	rs.Revision++
 	rs.Owner, rs.Firm = s.Reply.Owner, s.Reply.Firm
 	if err := writeJSON(t, replySettingsPath, rs); err != nil {
 		return err

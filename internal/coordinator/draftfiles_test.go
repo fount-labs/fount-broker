@@ -262,111 +262,44 @@ func TestAnEditingMarkHoldsOffOtherApprovals(t *testing.T) {
 	}
 }
 
-// Every reviewer the edge can mail hears of a draft, once, in their own mode:
-// the approval email on Full, each with its own token.
+// Every reviewer the edge can mail hears of a held draft, once, without its
+// content: a held reply is approved in Fount only, so no approval email.
 func TestEveryReviewerIsNotifiedOfADraft(t *testing.T) {
 	r := newDraftFileRig(t, modeFull)
-	d := r.draft(t)
-	if d.Ask == nil || d.Ask.To != "dana@example.com" || len(d.Asks) != 1 || d.Asks[0].To != "maria@example.com" {
-		t.Fatalf("the asks: %+v %+v", d.Ask, d.Asks)
+	if d := r.draft(t); d.Ask != nil || len(d.Asks) != 0 {
+		t.Fatalf("approval emails: %+v %+v", d.Ask, d.Asks)
 	}
-	tokens := map[string]bool{}
-	for _, a := range d.asks() {
-		tokens[r.f.c.approvalToken(r.f.w1.ID, r.threadID, r.draftID, a)] = true
-	}
-	if len(tokens) != 2 {
-		t.Fatal("two reviewers share a token")
-	}
-	var to []string
-	_ = r.f.c.view(r.f.w1.ID, anyDevice, func(tr *Tree) error {
-		for _, p := range tr.List(sendsDir) {
-			if !strings.HasSuffix(p, ".json") {
-				continue
+	notices := func() (to []string, bodies []string) {
+		_ = r.f.c.view(r.f.w1.ID, anyDevice, func(tr *Tree) error {
+			for _, p := range tr.List(sendsDir) {
+				var rec sendRecord
+				switch {
+				case strings.HasSuffix(p, ".json"):
+					if _, err := readJSON(tr, p, &rec); err == nil && rec.Kind == sendKindNotice {
+						to = append(to, rec.To...)
+					}
+				case strings.HasSuffix(p, ".eml"):
+					data, _ := tr.Read(p)
+					bodies = append(bodies, string(data))
+				}
 			}
-			var rec sendRecord
-			if _, err := readJSON(tr, p, &rec); err == nil && rec.Kind == sendKindNotice {
-				to = append(to, rec.To...)
-			}
-		}
-		return nil
-	})
+			return nil
+		})
+		return to, bodies
+	}
+	to, bodies := notices()
 	if len(to) != 2 || !strings.Contains(strings.Join(to, ","), "maria@example.com") || strings.Contains(strings.Join(to, ","), "dev@firm.example") {
 		t.Fatalf("notices went to %v", to)
 	}
-	// A save makes a new draft_rev and no new notices: the approval emails of
-	// the old one stop working.
-	r.save(t, r.reviewer, r.report, 1, "edited")
-	if d := r.draft(t); d.Ask != nil || len(d.Asks) != 0 {
-		t.Fatalf("asks after a save: %+v %+v", d.Ask, d.Asks)
-	}
-}
-
-// Under Notify, a reviewer's notice has no content.
-func TestAReviewersNoticeUnderNotifyHasNoContent(t *testing.T) {
-	r := newDraftFileRig(t, modeNotify)
-	var bodies []string
-	_ = r.f.c.view(r.f.w1.ID, anyDevice, func(tr *Tree) error {
-		for _, p := range tr.List(sendsDir) {
-			if strings.HasSuffix(p, ".eml") {
-				data, _ := tr.Read(p)
-				bodies = append(bodies, string(data))
-			}
-		}
-		return nil
-	})
-	notices := 0
 	for _, b := range bodies {
-		if strings.Contains(b, "Subject: A draft reply is ready") {
-			if !strings.Contains(b, "To: maria@example.com") && !strings.Contains(b, "To: dana@example.com") {
-				t.Fatalf("a notice to someone else:\n%s", b)
-			}
-			notices++
-			if strings.Contains(b, "Done.") || strings.Contains(b, "report.md") {
-				t.Fatalf("a Notify notice has content:\n%s", b)
-			}
+		if strings.Contains(b, "Subject: A reply is waiting for you") && (strings.Contains(b, "Done.") || strings.Contains(b, "report.md")) {
+			t.Fatalf("a notice has content:\n%s", b)
 		}
 	}
-	if notices != 2 {
-		t.Fatalf("%d notices in %d emails", notices, len(bodies))
-	}
-}
-
-// An approval by email waits while someone has unsaved edits in the app.
-func TestAnEmailApprovalIsRefusedWhileSomeoneEdits(t *testing.T) {
-	r := newSendRig(t, modeFull)
-	r.intake.set(func(f *fakeIntake) { f.instruction, f.source, f.reply = "Yes.", "owner", true })
-	th, e := r.drafted()
-	r.pass()
-	asks := r.send.approvalsTo("dana@example.com")
-	if len(asks) != 1 {
-		t.Fatalf("the approval email: %v", asks)
-	}
-	err := r.c.change(r.w.ID, anyDevice, func(tr *Tree) error {
-		cur, err := loadThread(tr, th.ID)
-		if err != nil {
-			return err
-		}
-		now := time.Now().UTC()
-		cur.entry(e.ID).Draft.Claim = &draftClaim{By: "Maria", Device: "d_maria", At: now, ExpiresAt: now.Add(10 * time.Minute), Editing: "threads/x/report.md"}
-		return saveThread(tr, cur)
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.edge.deliver(r.mb, email{from: "dana@example.com", to: testWorkerAddr, subject: "Re: Q3 close", inReplyTo: asks[0]})
-	r.pass()
-	if d := r.draft(th.ID, e.ID); d.State != draftPending {
-		t.Fatalf("approved while someone edits: %s", d.State)
-	}
-	cur, _ := r.c.thread(anyDevice, r.w.ID, th.ID)
-	found := false
-	for _, en := range cur.Entries {
-		if en.Kind == entryEvent && en.Code == "approval_refused" && strings.Contains(en.Args["reason"], "Maria is editing") {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatal("the thread doesn't say why")
+	// A save makes a new draft_rev and no new notices.
+	r.save(t, r.reviewer, r.report, 1, "edited")
+	if to, _ := notices(); len(to) != 2 {
+		t.Fatalf("notices after a save: %v", to)
 	}
 }
 

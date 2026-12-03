@@ -18,9 +18,9 @@ import (
 // (a requester, a reply mode, an approval email that still sends) or run
 // mail again. So:
 //
-//   - a change that takes something away (Tree.countChange: a reply mode
-//     lowered, an approval cancelled or its draft discarded, automatic runs
-//     turned off, mail paused, a requester removed) is counted before it is
+//   - a change that takes something away (Tree.countChange: an approval
+//     cancelled or its draft discarded, the notice owner changed, mail
+//     paused, a requester removed) is counted before it is
 //     acknowledged, one vault round trip and one backup root each, at the
 //     rate people make them;
 //   - mail-ledger progress is counted at most once every ledgerCountEvery,
@@ -308,7 +308,7 @@ func (t *Tree) noteTakenAway(path string, data []byte) error {
 		if err := json.Unmarshal(data, &now); err != nil {
 			return err
 		}
-		if was.AutoRun && !now.AutoRun || !was.Paused && now.Paused || droppedRequester(was.Requesters, now.Requesters) {
+		if !was.Paused && now.Paused || droppedRequester(was.Requesters, now.Requesters) {
 			t.countChange()
 		}
 	case replySettingsPath:
@@ -320,8 +320,7 @@ func (t *Tree) noteTakenAway(path string, data []byte) error {
 		if err := json.Unmarshal(data, &now); err != nil {
 			return err
 		}
-		now.normalize()
-		if now.rank() < was.rank() || was.Owner != "" && now.Owner != was.Owner {
+		if was.Owner != "" && now.Owner != was.Owner {
 			t.countChange()
 		}
 	}

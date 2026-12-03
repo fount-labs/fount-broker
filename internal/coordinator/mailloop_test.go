@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -909,13 +910,25 @@ func TestAPausedWorkerHoldsRequests(t *testing.T) {
 	}
 }
 
-func TestMailBeforeAutoRunIsHeld(t *testing.T) {
+// A requester's mail runs with automatic runs off, and with many jobs on the
+// worker that day: there is no switch and no job cap (decision 11). Mail
+// decided before stays as it was decided.
+func TestARequestersMailAlwaysRuns(t *testing.T) {
 	r := newMailRig(t, MailConfig{})
 	w, mb := r.worker()
-	r.edge.deliver(mb, email{from: "dana@example.com", to: testWorkerAddr, receivedAt: time.Now().Add(-time.Hour)})
+	if res := r.workerOp(w.ID, "op_off", "setAutoRun", switchArgs{On: false, BaseRevision: r.settings(w.ID).AutoRunRev}); !res.OK {
+		t.Fatalf("setAutoRun off: %+v", res)
+	}
+	var ids []string
+	for i := range 12 {
+		ids = append(ids, r.edge.deliver(mb, email{from: "dana@example.com", to: testWorkerAddr, subject: fmt.Sprintf("Request %d", i), receivedAt: time.Now().Add(-time.Hour)}))
+	}
 	r.pass()
-	if m := mailEntries(onlyThread(t, r.threads(w.ID)))[0]; m.Held != heldWaiting || m.Reason != "it arrived before automatic runs were turned on" {
-		t.Fatalf("%+v", m)
+	l := r.ledger(w.ID)
+	for _, id := range ids {
+		if a := l.Acted[id]; a.Outcome != outcomeJob {
+			t.Fatalf("%s: %+v", id, a)
+		}
 	}
 }
 

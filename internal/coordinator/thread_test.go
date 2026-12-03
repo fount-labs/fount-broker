@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -193,7 +194,7 @@ func TestChangesSinceARevision(t *testing.T) {
 		}
 	}
 	got, _ := json.Marshal(th.changes(2))
-	want := `{"full":false,"revision":3,"header":{"id":"thr_1","revision":3,"worker":{"name":"","address":""},"subject":"Close Acme","status":"idle","replyMode":"notify","signOff":false,"participants":[],"viewers":[],"sessionId":null},` +
+	want := `{"full":false,"revision":3,"header":{"id":"thr_1","revision":3,"worker":{"name":"","address":""},"subject":"Close Acme","status":"idle","replyMode":"full","signOff":false,"participants":[],"viewers":[],"sessionId":null},` +
 		`"entries":[{"id":"` + th.Entries[1].ID + `","seq":2,"rev":3,"at":"2026-11-18T09:00:00Z","kind":"agent-turn","jobId":"j_1","steps":[],"files":[{"name":"memo.md","path":"threads/thr_1/outputs/j_1/memo.md"}]}]}`
 	if string(got) != want {
 		t.Errorf("changes:\n got %s\nwant %s", got, want)
@@ -268,16 +269,18 @@ func TestAThreadFollowsItsJobs(t *testing.T) {
 	}
 }
 
-func TestAJobOnAFullThreadIsRefused(t *testing.T) {
+// A thread has no job cap (permissions.md decision 11): a note on one with
+// many jobs still runs. Without a model it's refused.
+func TestANoteRunsOnALongThread(t *testing.T) {
 	c := &Coordinator{cfg: Config{JobConfig: json.RawMessage(`{}`)}}
 	th := &threadRecord{ID: "thr_1", SessionID: "ses_1"}
-	for i := range maxThreadJobs {
-		th.Jobs = append(th.Jobs, threadJob{ID: "j_" + string(rune('a'+i)), State: JobFinished})
+	for i := range 40 {
+		th.Jobs = append(th.Jobs, threadJob{ID: fmt.Sprintf("j_%d", i), State: JobFinished})
 	}
-	var r refusal
-	if _, _, err := c.noteJob(th, "again", false); !errors.As(err, &r) || r.code != CodeThreadCap {
+	if _, _, err := c.noteJob(th, "again", false); err != nil {
 		t.Fatalf("%v", err)
 	}
+	var r refusal
 	if _, _, err := (&Coordinator{}).noteJob(&threadRecord{}, "hi", false); !errors.As(err, &r) || r.code != CodeNoModel {
 		t.Fatalf("no model: %v", err)
 	}
@@ -525,9 +528,6 @@ func TestOperationsThatArentHereOrArentRight(t *testing.T) {
 			t.Errorf("%s %s: %v, want %v", tc.env.Kind, tc.env.Args, err, tc.want)
 		}
 	}
-	if _, err := c.applyWorkerOp(anyDevice, w.ID, workerOpEnvelope{OpID: "op_1", Kind: "removeRequester", Args: json.RawMessage(`{}`)}); !errors.Is(err, ErrUnsupported) {
-		t.Errorf("removeRequester: %v", err)
-	}
 	if _, err := c.applyWorkerOp(anyDevice, "w_nope", workerOpEnvelope{OpID: "op_1", Kind: "startThread", Args: noteJSON("hi")}); !errors.Is(err, ErrNoWorker) {
 		t.Errorf("no worker: %v", err)
 	}
@@ -562,7 +562,7 @@ func TestThreadsThroughTheAPI(t *testing.T) {
 
 	code, view := do(t, srv, "GET", base+"/threads/"+tid, "")
 	entries, _ := view["entries"].([]any)
-	if code != 200 || view["id"] != tid || view["replyMode"] != "notify" || view["signOff"] != false || len(entries) != 2 {
+	if code != 200 || view["id"] != tid || view["replyMode"] != "full" || view["signOff"] != false || len(entries) != 2 {
 		t.Fatalf("get: %d %v", code, view)
 	}
 	if e := entries[1].(map[string]any); e["kind"] != "agent-turn" || e["live"] != true {
@@ -595,7 +595,6 @@ func TestThreadsThroughTheAPI(t *testing.T) {
 		{"GET", "/v0/workers/w_nope/threads", "", 404},
 		{"POST", base + "/threads/" + tid + "/ops", `{"opId":"op_4","threadId":"` + tid + `","baseRevision":2,"kind":"keepFileAsCopy","args":{}}`, 501},
 		{"POST", base + "/threads/" + tid + "/ops", `{"opId":"op_4","threadId":"` + tid + `","baseRevision":2,"kind":"sendNote","args":{"text":"x"},"extra":1}`, 400},
-		{"POST", base + "/ops", `{"opId":"op_4","kind":"removeRequester","args":{}}`, 501},
 		{"POST", "/v0/workers/w_nope/ops", `{"opId":"op_4","kind":"startThread","args":{"text":"x"}}`, 404},
 	} {
 		if code, out := do(t, srv, tc.method, tc.path, tc.body); code != tc.want {

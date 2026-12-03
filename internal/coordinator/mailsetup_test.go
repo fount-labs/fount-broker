@@ -132,11 +132,8 @@ func TestASealedSetupRoundTripsAndIsChecked(t *testing.T) {
 		t.Errorf("another key opened it: %v", err)
 	}
 	for name, change := range map[string]func(*MailSetup){
-		"no mode, as nothing is preselected": func(s *MailSetup) { s.Reply = SetupReply{} },
 		"an unknown mode":                    func(s *MailSetup) { s.Reply.Mode = "off" },
 		"full_owner, gone":                   func(s *MailSetup) { s.Reply.Mode = "full_owner" },
-		"no sign-off without the disclosure": func(s *MailSetup) { s.Reply.SignOff, s.Reply.AcceptDisclosure = false, false },
-		"full without the disclosure":        func(s *MailSetup) { s.Reply.AcceptDisclosure = false },
 		"an owner who isn't a requester":     func(s *MailSetup) { s.Reply.Owner = "zoe@example.com" },
 		"a worker's address as requester":    func(s *MailSetup) { s.Requesters[1].Address = "ar.smith@fountbox.com" },
 		"a requester twice":                  func(s *MailSetup) { s.Requesters[1].Address = "Dana@Example.com" },
@@ -215,8 +212,7 @@ func TestOnlyAnAdminSetsUpAWorkersMail(t *testing.T) {
 		instructions, _ = tr.Read(instructionsPath)
 		return nil
 	})
-	if rs.V != replySettingsV || rs.Mode != modeFull || !rs.SignOff || rs.Owner != "dana@example.com" || rs.Firm != "Smith CPA" || rs.Revision != 1 ||
-		rs.Disclosure == nil || rs.Disclosure.Device == "" || rs.Disclosure.At.IsZero() {
+	if rs.V != replySettingsV || rs.Mode != modeFull || rs.SignOff || rs.Owner != "dana@example.com" || rs.Firm != "Smith CPA" || rs.Revision != 1 {
 		t.Errorf("reply settings: %+v", rs)
 	}
 	if worker["name"] != "ap.smith" || string(instructions) != setup.Instructions {

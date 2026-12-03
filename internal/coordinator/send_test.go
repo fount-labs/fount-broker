@@ -194,15 +194,52 @@ func sendRigOn(t *testing.T, r *mailRig, mode string) *sendRig {
 	return &sendRig{mailRig: r, send: se, w: w, mb: mb}
 }
 
-// drafted delivers a request from dana and waits for its draft.
+// drafted delivers a request from dana and waits for its draft, held for
+// review: dana's mail stops running by itself while the job runs
+// (heldRecipient), and runs by itself again once the draft waits.
 func (r *sendRig) drafted() (*threadRecord, *threadEntry) {
 	r.t.Helper()
+	r.runner.mu.Lock()
+	prev := r.runner.act
+	r.runner.act = func(ws string) {
+		if prev != nil {
+			prev(ws)
+		}
+		r.setDanaAutoRun(false)
+	}
+	r.runner.mu.Unlock()
 	id := r.edge.deliver(r.mb, email{from: "dana@example.com", to: testWorkerAddr, subject: "Q3 close"})
 	r.pass()
 	waitJob(r.t, r.c, mailJobID(id))
 	th := onlyThread(r.t, r.threads(r.w.ID))
 	th = r.waitStatus(r.w.ID, th.ID, StatusReview)
+	r.runner.mu.Lock()
+	r.runner.act = prev
+	r.runner.mu.Unlock()
+	r.setDanaAutoRun(true)
+	th, _ = r.c.thread(anyDevice, r.w.ID, th.ID)
+	if d := draftOn(r.t, th).Draft; d.Held != heldRecipient {
+		r.t.Fatalf("the draft isn't held: %+v", d)
+	}
 	return th, draftOn(r.t, th)
+}
+
+func (r *sendRig) setDanaAutoRun(on bool) {
+	r.t.Helper()
+	if err := r.c.change(r.w.ID, anyDevice, func(t *Tree) error {
+		s, err := loadMailSettings(t)
+		if err != nil {
+			return err
+		}
+		for i := range s.Requesters {
+			if strings.EqualFold(s.Requesters[i].Address, "dana@example.com") {
+				s.Requesters[i].AutoRun = on
+			}
+		}
+		return writeJSON(t, mailSettingsPath, s)
+	}); err != nil {
+		r.t.Fatal(err)
+	}
 }
 
 func draftOn(t *testing.T, th *threadRecord) *threadEntry {
@@ -260,19 +297,19 @@ func TestAJobsAnswerBecomesADraftWithItsBytes(t *testing.T) {
 	if sha256Hex(raw) != d.Hash {
 		t.Error("the hash isn't the bytes'")
 	}
-	// The thread's view: Desktop's draft entry, the reply mode in force.
+	// The thread's view: Desktop's draft entry, the one reply mode.
 	view := th.view()
-	if view.Status != StatusReview || view.ReplyMode != modeNotify {
+	if view.Status != StatusReview || view.ReplyMode != modeFull {
 		t.Fatalf("header %+v", view.ThreadHeader)
 	}
 	data, _ := json.Marshal(view.Entries)
 	if !strings.Contains(string(data), `"kind":"draft","content":"result","state":"pending","draftRev":1,"to":["dana@example.com"]`) {
 		t.Fatalf("the draft's view: %s", data)
 	}
-	// Under Notify the owner hears there's a draft, without its content or a
+	// The owner hears there's a held draft, without its content or a
 	// link a spam filter would weigh.
 	r.pass()
-	notices := r.send.sentTo("dana@example.com", "A draft reply is ready in Acme")
+	notices := r.send.sentTo("dana@example.com", "A reply is waiting for you in Acme")
 	if len(notices) != 1 || strings.Contains(string(r.send.raw[notices[0]]), "reconciled") ||
 		strings.Contains(string(r.send.raw[notices[0]]), "fount://") {
 		t.Fatalf("notices %v", notices)
@@ -491,78 +528,47 @@ func TestAReviewerApprovesAndANonMemberCant(t *testing.T) {
 	}
 }
 
-// A "yes" with the thread's reply token but not the approval token is an
-// ordinary reply: it sends nothing.
-func TestApprovalByEmailNeedsTheToken(t *testing.T) {
+// A reply to an approval email an older coordinator sent approves nothing
+// and starts no turn: the thread says to approve in Fount.
+func TestAReplyToAnOldApprovalEmailIsRefused(t *testing.T) {
 	r := newSendRig(t, modeFull)
-	r.intake.set(func(f *fakeIntake) { f.instruction, f.source, f.reply = "Yes.", "owner", true })
 	th, e := r.drafted()
-	r.pass()
-	asks := r.send.approvalsTo("dana@example.com")
-	if len(asks) != 1 {
-		t.Fatalf("the approval email: %v", asks)
-	}
-	parts := strings.Split(strings.Trim(asks[0], "<>"), ".")
-	wrong := "<fm." + strings.Repeat("a", 26) + "." + parts[2] + "." + strings.Join(parts[3:], ".") + ">"
-	r.edge.deliver(r.mb, email{from: "dana@example.com", to: testWorkerAddr, subject: "Re: Q3 close", inReplyTo: wrong})
-	r.pass()
-	if d := r.draft(th.ID, e.ID); d.State != draftPending {
-		t.Fatalf("a wrong token: the draft is %s", d.State)
-	}
-}
-
-// Approval by email: the owner on Full answers the approval email with
-// "yes". A reply that isn't aligned, someone else, or the same approval again
-// sends nothing.
-func TestApprovalByEmail(t *testing.T) {
-	r := newSendRig(t, modeFull)
-	r.intake.set(func(f *fakeIntake) { f.instruction, f.source, f.reply = "Yes.", "owner", true })
-	th, e := r.drafted()
-	r.pass()
-	asks := r.send.approvalsTo("dana@example.com")
-	if len(asks) != 1 || !strings.Contains(string(r.send.raw[asks[0]]), "reconciled") {
-		t.Fatalf("the approval email: %v", asks)
-	}
-	ask := asks[0]
-	reply := func(e email) {
-		e.from, e.to, e.subject = cmpOrStr(e.from, "dana@example.com"), testWorkerAddr, "Re: Q3 close"
-		r.edge.deliver(r.mb, e)
-		r.pass()
-	}
-	pending := func(why string) {
-		t.Helper()
-		if d := r.draft(th.ID, e.ID); d.State != draftPending {
-			t.Fatalf("%s: the draft is %s", why, d.State)
+	var ask approvalAsk
+	if err := r.c.change(r.w.ID, anyDevice, func(tr *Tree) error {
+		cur, err := loadThread(tr, th.ID)
+		if err != nil {
+			return err
 		}
+		d := cur.entry(e.ID).Draft
+		ask = approvalAsk{DraftRev: d.DraftRev, Binding: d.Binding, To: "dana@example.com", ExpiresAt: time.Now().Add(time.Hour).UTC().Truncate(time.Second), SendID: d.SendID}
+		d.Ask = &ask
+		return saveThread(tr, cur)
+	}); err != nil {
+		t.Fatal(err)
 	}
-	reply(email{inReplyTo: ask, unsigned: true})
-	pending("an unsigned reply")
-	reply(email{from: "eve@else.example", inReplyTo: ask})
-	pending("someone else")
-
-	reply(email{inReplyTo: ask})
-	d := r.draft(th.ID, e.ID)
-	if d.State != draftSent || d.Approval.Via != viaEmail || d.Approval.By != "dana@example.com" || d.Approval.DKIM != "example.com" {
-		t.Fatalf("approved by email: %+v", d.Approval)
-	}
+	// As the old email's Message-ID: the ask's token, then the thread's reply token.
+	_, rest, _ := strings.Cut(r.draft(th.ID, e.ID).MessageID, ".")
+	_, replyToken, _ := strings.Cut(rest, ".")
+	old := "<fm." + r.c.approvalToken(r.w.ID, th.ID, e.ID, &ask) + "." + replyToken
+	jobs := len(th.Jobs)
+	r.edge.deliver(r.mb, email{from: "dana@example.com", to: testWorkerAddr, subject: "Re: Q3 close", inReplyTo: old})
 	r.pass()
-	if n := r.send.count(r.send.delivered, d.MessageID); n != 1 {
-		t.Fatalf("the reply was delivered %d times", n)
-	}
-	reply(email{inReplyTo: ask})
 	r.pass()
-	if n := r.send.count(r.send.delivered, d.MessageID); n != 1 {
-		t.Fatalf("a replayed approval: delivered %d times", n)
-	}
 	th, _ = r.c.thread(anyDevice, r.w.ID, th.ID)
-	var reasons []string
-	for _, e := range th.Entries {
-		if e.Kind == entryEvent && e.Code == "approval_refused" {
-			reasons = append(reasons, e.Args["reason"])
+	if d := r.draft(th.ID, e.ID); d.State != draftPending || d.Approval != nil {
+		t.Fatalf("the draft %+v", d)
+	}
+	if len(th.Jobs) != jobs {
+		t.Fatalf("a turn started: %+v", th.Jobs)
+	}
+	found := false
+	for _, en := range th.Entries {
+		if en.Kind == entryEvent && en.Code == "approval_refused" && strings.Contains(en.Args["reason"], "approve in Fount") {
+			found = true
 		}
 	}
-	if !slices.Contains(reasons, "this approval was already used") || !slices.Contains(reasons, "it isn't from dana@example.com") {
-		t.Fatalf("refusals %v", reasons)
+	if !found {
+		t.Fatal("the thread doesn't say why")
 	}
 }
 

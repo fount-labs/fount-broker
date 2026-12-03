@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// A question on a worker on full is emailed to the requester it is for
+// A question is emailed to the requester it is for
 // (permissions.md §6), when their reply would answer it: answerByMail takes
 // a reply carrying the thread's token, from a participant whose email runs by
 // itself. Anywhere else it waits in Fount, and every reviewer gets the
@@ -50,7 +50,7 @@ func (c *Coordinator) askQuestions(t *Tree, th *threadRecord, mb *Mailbox, rs *r
 		}
 		if q.Emailed == nil && !q.InFount {
 			changed = true
-			if answersByMail(th, rs, s, q.AskedOf) {
+			if answersByMail(th, s, q.AskedOf) {
 				if err := c.emailQuestion(t, th, mb, rs, q, rev, now); err != nil {
 					return false, err
 				}
@@ -69,11 +69,10 @@ func (c *Coordinator) askQuestions(t *Tree, th *threadRecord, mb *Mailbox, rs *r
 }
 
 // answersByMail says to's reply on th would answer a question there now: the
-// worker is on full, running mail by itself and not paused, and to is a
-// requester on th paired to run by itself with the domain that signs their
-// mail.
-func answersByMail(th *threadRecord, rs *replySettings, s *MailSettings, to string) bool {
-	if to == "" || rs.Mode != modeFull || !s.AutoRun || s.Paused || !th.hasParticipant(to) {
+// worker isn't paused, and to is a requester on th paired to run by itself
+// with the domain that signs their mail.
+func answersByMail(th *threadRecord, s *MailSettings, to string) bool {
+	if to == "" || s.Paused || !th.hasParticipant(to) {
 		return false
 	}
 	req := s.requester(to)

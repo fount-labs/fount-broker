@@ -16,7 +16,7 @@ import (
 //	approveDraft  {draftId, draftRev, text?, attachments?, changes?, hash?, editingOk?}
 //	discardDraft  {draftId}
 //	sendAgain     {sentId, duplicateOk?}
-//	setReplyMode  {mode, signOff, owner?, firm?, baseRevision, acceptDisclosure?}   a worker operation
+//	setReplyMode  {mode, signOff, owner?, firm?, baseRevision, acceptDisclosure?}   a worker operation; mode, signOff and acceptDisclosure are ignored
 //
 // approveDraft names the draft_rev it approves (decision 5): a stale one is
 // DRAFT_CHANGED. With text or attachments that differ from the draft's, the
@@ -29,8 +29,6 @@ const (
 	CodeParticipantsChanged OpCode = "PARTICIPANTS_CHANGED"
 	CodeAlreadySent         OpCode = "ALREADY_SENT"
 	CodeAlreadyDiscarded    OpCode = "ALREADY_DISCARDED"
-	CodeNeedsDisclosure     OpCode = "NEEDS_DISCLOSURE"
-	CodeSignOffRequired     OpCode = "SIGN_OFF_REQUIRED"
 	CodeMaybeSent           OpCode = "MAYBE_SENT"
 	CodeSending             OpCode = "SENDING"
 	CodeSendFailed          OpCode = "SEND_FAILED"
@@ -52,8 +50,6 @@ func init() {
 		CodeParticipantsChanged: "Who's on this thread changed. Check the recipients and send again.",
 		CodeAlreadySent:         "This was already sent.",
 		CodeAlreadyDiscarded:    "This draft was already discarded.",
-		CodeNeedsDisclosure:     "Read and accept what email replies send, then save again.",
-		CodeSignOffRequired:     "Replies without sign-off aren't available yet.",
 		CodeMaybeSent:           "Fount lost Fount Mail's answer, so this may have been sent. Check with the recipients before sending again.",
 		CodeSending:             "This email is still being sent.",
 		CodeSendFailed:          "Fount Mail didn't send this email.",
@@ -416,10 +412,11 @@ type replyModeArgs struct {
 
 const maxFirmChars = 120
 
-// applyReplyMode is setReplyMode: how finished work reaches people
-// (permissions.md §5), the owner whose address notices go to first, and the
-// firm the footer names. The owner must be a requester: the edge sends only
-// to them. Letting out more needs the disclosure accepted (replySettings.set).
+// applyReplyMode is setReplyMode: the owner whose address notices go to
+// first, and the firm the footer names. The owner must be a requester: the
+// edge sends only to them. Mode, signOff and acceptDisclosure are taken from
+// old Desktops and ignored: replies always go by email to whoever asked
+// (permissions.md decision 12).
 func (c *Coordinator) applyReplyMode(device, workerID string, env workerOpEnvelope) (OpResult, error) {
 	if err := checkID("op", env.OpID); err != nil {
 		return OpResult{}, err
@@ -428,7 +425,7 @@ func (c *Coordinator) applyReplyMode(device, workerID string, env workerOpEnvelo
 	if err := decodeArgs(env.Args, &a); err != nil {
 		return OpResult{}, err
 	}
-	if a.Mode != modeNotify && a.Mode != modeFull {
+	if !validReplyMode(a.Mode) {
 		return OpResult{}, fmt.Errorf("%w: mode is notify or full", ErrInvalid)
 	}
 	a.Firm = strings.Join(strings.Fields(a.Firm), " ")
@@ -470,10 +467,7 @@ func (c *Coordinator) applyReplyMode(device, workerID string, env workerOpEnvelo
 				return nil
 			}
 		}
-		if code := rs.set(a.Mode, a.SignOff, a.AcceptDisclosure, device, time.Now().UTC()); code != "" {
-			result = refused(rs.Revision, code)
-			return nil
-		}
+		rs.Revision++
 		rs.Owner, rs.Firm = owner, a.Firm
 		result = OpResult{OK: true, Revision: rs.Revision}
 		ops[env.OpID] = loggedOp{ArgsHash: hash, Revision: rs.Revision, Result: result, At: time.Now().UTC()}

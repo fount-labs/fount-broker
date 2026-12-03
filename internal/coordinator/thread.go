@@ -34,9 +34,7 @@ const (
 	workerOps = prefixRecord + "ops.json"
 
 	threadSchema = 1
-	// maxThreadJobs is Desktop's default limits.jobsPerThread.
-	maxThreadJobs = 20
-	previewChars  = 160
+	previewChars = 160
 )
 
 // ErrNoThread is a thread the worker doesn't have.
@@ -598,12 +596,13 @@ func (th *threadRecord) summary() ThreadSummary {
 	}
 }
 
-// header is th's header; withReply must have filled in the worker's reply
-// settings, or it says notify.
+// header is th's header, with the worker's reply settings when withReply
+// filled them in.
 func (th *threadRecord) header() ThreadHeader {
 	rs := th.reply
 	if rs == nil {
-		rs = &replySettings{Mode: modeNotify}
+		rs = &replySettings{}
+		rs.normalize()
 	}
 	return ThreadHeader{
 		ID: th.ID, Revision: th.Revision, Subject: th.Subject, Status: th.Status,
