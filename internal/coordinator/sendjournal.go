@@ -275,11 +275,17 @@ func (c *Coordinator) saveSend(t *Tree, r *sendRecord) error {
 	return writeJSON(t, outboxPath, ids)
 }
 
-// startSending moves a record to sending, sealed, for the driver.
+// startSending moves a record to sending, sealed, for the driver, and has
+// the mail loop pass over the worker for it: an agent's own reply is sent
+// from a job's end, which nothing else passes over.
 func (c *Coordinator) startSending(t *Tree, workerID string, r *sendRecord, now time.Time) error {
 	r.State, r.Tries, r.NextAt, r.Error, r.Delivery, r.Updated = sendSending, 0, time.Time{}, nil, nil, now
 	r.Seal = c.sealOf(workerID, r)
-	return c.saveSend(t, r)
+	if err := c.saveSend(t, r); err != nil {
+		return err
+	}
+	c.sendSoon(workerID)
+	return nil
 }
 
 // sendOutcome is what one attempt found: a final state with its deliveries,
