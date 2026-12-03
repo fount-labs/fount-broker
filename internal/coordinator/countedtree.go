@@ -275,7 +275,7 @@ func (c *Coordinator) treatAsRestored(root *backupRoot) error {
 func stopRestoredWork(st *State, owed map[string]pendingMail, owedBy map[string]string, now time.Time) int {
 	n := 0
 	for _, j := range st.Jobs {
-		if j.State == JobQueued || j.State == JobRunning {
+		if j.unfinished() {
 			j.State, j.Spec, j.Error, j.Ended = JobFailed, nil, restoredJobError, now
 			n++
 		}

@@ -401,7 +401,7 @@ func (c *Coordinator) cancel(id string) bool {
 		return false
 	}
 	switch j.State {
-	case JobQueued:
+	case JobQueued, JobWaitingCredits:
 		j.Spec, j.Ended = nil, time.Now().UTC()
 	case JobRunning:
 		if stop := c.cancels[id]; stop != nil {
@@ -476,6 +476,15 @@ func (c *Coordinator) schedule(ctx context.Context) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	for _, j := range c.creditsPass() {
+		if j.ThreadID != "" {
+			c.running.Add(1)
+			go func(workerID, threadID string) {
+				defer c.running.Done()
+				c.followJob(workerID, threadID)
+			}(j.WorkerID, j.ThreadID)
+		}
+	}
 	var queued []*Job
 	for _, j := range c.state.Jobs {
 		if j.State == JobQueued {
@@ -634,11 +643,13 @@ func (c *Coordinator) execute(ctx context.Context, job Job, w Worker, spec JobSp
 	j.Ended, j.Kept, j.Dropped, j.Scoped = time.Now().UTC(), kept, dropped, scoped
 	switch {
 	case j.State == JobCancelled:
+	case errors.Is(err, ErrNoCredits):
 	case err != nil:
 		j.State, j.Error = JobFailed, err.Error()
 	case j.State == JobRunning:
 		j.State = JobFinished
 	}
+	tell := c.creditsEnded(j, w.Account, spec, err)
 	delete(c.busy, w.ID)
 	if stop := c.cancels[job.ID]; stop != nil {
 		stop()
@@ -652,11 +663,15 @@ func (c *Coordinator) execute(ctx context.Context, job Job, w Worker, spec JobSp
 	}
 	c.mu.Unlock()
 	c.followJob(w.ID, job.ThreadID)
+	if tell != nil {
+		c.tellCredits(w.Account, *tell)
+	}
 	c.poke()
 }
 
 // errRunnerFailed is a job the runner ran and failed (exit 1), or couldn't start
 // (exit 2). Its events and stderr are kept with the worker for the app to show.
+// Exit 3 is ErrNoCredits (credits.go).
 var errRunnerFailed = errors.New("the runner failed the job")
 
 func (c *Coordinator) runJob(ctx context.Context, job Job, w Worker, spec JobSpec) (kept, dropped int, scoped bool, err error) {
@@ -713,9 +728,11 @@ func (c *Coordinator) runJob(ctx context.Context, job Job, w Worker, spec JobSpe
 			prefixJobs + job.ID + "/collect-error.txt": []byte(collectErr.Error()),
 		}}
 	}
-	if c.cancelled(job.ID) {
-		// A cancelled job's outputs and proposals are dropped; its logs are
-		// kept.
+	noCredits := runErr == nil && result.ExitCode == exitNoCredits
+	if c.cancelled(job.ID) || noCredits {
+		// A cancelled job's outputs and proposals are dropped, as are those
+		// of one that stopped for credits, which runs again from the start;
+		// their logs are kept.
 		results = &Results{Writes: map[string][]byte{}}
 	}
 	if scope != nil {
@@ -743,6 +760,8 @@ func (c *Coordinator) runJob(ctx context.Context, job Job, w Worker, spec JobSpe
 		return kept, dropped, scoped, nil
 	case runErr != nil:
 		return kept, dropped, scoped, runErr
+	case noCredits:
+		return kept, dropped, scoped, ErrNoCredits
 	case collectErr != nil:
 		return kept, dropped, scoped, errors.New("couldn't read back the job's results; the reason is kept with the email agent")
 	case result.ExitCode != 0:

@@ -205,6 +205,20 @@ func TestAJobGoesThroughAndComesBack(t *testing.T) {
 	}
 }
 
+// fount-runner's exit 3, a job stopped for credits, reaches the coordinator
+// as it left the sandbox: the supervisor and the relay pass exit codes on
+// unread.
+func TestAnOutOfCreditsExitComesBackAsIs(t *testing.T) {
+	h := start(t, "")
+	h.sandbox.intake = func(supervisor.Job, io.Writer) (supervisor.Result, error) {
+		return supervisor.Result{ExitCode: 3}, nil
+	}
+	res, err := coordinator.RemoteRunner{Addr: h.addr}.Run(context.Background(), "runner-1", "acct1", jobDirs(t))
+	if err != nil || res.ExitCode != 3 {
+		t.Fatalf("%+v: %v", res, err)
+	}
+}
+
 func TestTheIndexStepHandsBackOnlyTheIndex(t *testing.T) {
 	h := start(t, "")
 	dirs := jobDirs(t)

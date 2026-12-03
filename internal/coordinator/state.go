@@ -43,6 +43,9 @@ type State struct {
 	// (countedtree.go), which securityDigest covers: written only by
 	// commitSecurity.
 	Counted map[string]uint64 `json:"counted,omitempty"`
+	// Credits are the accounts whose jobs wait for credits (credits.go), by
+	// account.
+	Credits map[string]*CreditsWait `json:"credits,omitempty"`
 	// Saves counts the saves of this state, so a volume behind the newest
 	// backup of it is seen at boot (countedtree.go).
 	Saves uint64 `json:"saves,omitempty"`
@@ -92,6 +95,11 @@ const (
 	// coordinator keeps but doesn't parse yet.
 	JobFinished JobState = "finished"
 	JobFailed   JobState = "failed"
+	// JobWaitingCredits is a job that waits for the account's credits
+	// (credits.go): the runner stopped it, exit 3, as a model call was
+	// refused for them, or it was queued while they were out. It holds its
+	// spec, as a queued job does, and starts from the start again.
+	JobWaitingCredits JobState = "waiting_credits"
 	// JobCancelled is a job a thread operation stopped. A running one keeps
 	// its worker busy until its runner stops.
 	JobCancelled JobState = "cancelled"
@@ -110,6 +118,8 @@ type Job struct {
 	Queued   time.Time `json:"queued"`
 	Started  time.Time `json:"started,omitzero"`
 	Ended    time.Time `json:"ended,omitzero"`
+	// Waiting is when it began to wait for credits, while it does.
+	Waiting time.Time `json:"waiting,omitzero"`
 	// Kept counts what the job's results added to the worker's tree, and
 	// Dropped what the runner wrote where a job may not.
 	Kept    int `json:"kept,omitempty"`
@@ -120,6 +130,11 @@ type Job struct {
 	// Steps is what each sandbox the job ran took: the index step, if it ran,
 	// then the agent. It sizes the pool (m4-cloud-runners.md §5.2a).
 	Steps []StepUsage `json:"steps,omitempty"`
+}
+
+// unfinished says j may still run: queued, running or waiting for credits.
+func (j *Job) unfinished() bool {
+	return j.State == JobQueued || j.State == JobRunning || j.State == JobWaitingCredits
 }
 
 // StepUsage is one sandbox's run, as its runner reported it.
@@ -136,7 +151,7 @@ func statePath(dir string) string { return filepath.Join(dir, "state.json") }
 // LoadState reads the volume's state, or starts empty. A job that was running
 // when the coordinator stopped is failed, not run again: it may have sent mail.
 func LoadState(dir string) (*State, error) {
-	s := &State{Workers: map[string]*Worker{}, Jobs: map[string]*Job{}, Teams: map[string]*Team{}, TeamMints: map[string]string{}}
+	s := &State{Workers: map[string]*Worker{}, Jobs: map[string]*Job{}, Teams: map[string]*Team{}, TeamMints: map[string]string{}, Credits: map[string]*CreditsWait{}}
 	data, err := os.ReadFile(statePath(dir))
 	if errors.Is(err, fs.ErrNotExist) {
 		return s, nil
@@ -158,6 +173,9 @@ func LoadState(dir string) (*State, error) {
 	}
 	if s.TeamMints == nil {
 		s.TeamMints = map[string]string{}
+	}
+	if s.Credits == nil {
+		s.Credits = map[string]*CreditsWait{}
 	}
 	for _, j := range s.Jobs {
 		switch {

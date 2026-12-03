@@ -22,6 +22,8 @@ var accountNoticeText = map[string][2]string{
 	"hold_ending": {"%s's held mail will start bouncing", "%s's email agents are paused, and their held mail starts bouncing%s. Renew in Fount to keep it."},
 	"bouncing":    {"%s's mail is bouncing", "%s's email agents are paused, and mail sent to them now bounces. Renew in Fount to resume them."},
 	"resumed":     {"%s is running again", "%s's payment went through, so its email agents are running again."},
+	// The account's jobs wait for credits (credits.go), once per stretch.
+	noticeCreditsWaiting: {"%s's email agents are waiting for credits", "%s's email agents are out of credits, so their work is waiting. They'll pick up when credits renew or you upgrade in Fount.%s"},
 	// An admission (teaminvite.go): someone took an invite, or a member
 	// added a device.
 	noticeMemberJoined: {"A new device joined %s", "Someone joined %s in Fount, by an invite or as a member's new device. If you didn't expect it, an admin can remove them in Fount, under Members.%s"},

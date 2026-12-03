@@ -293,6 +293,8 @@ type mailRunner struct {
 	resumes []*ResumeSpec
 	// act, if set, is what each agent job does in its workspace.
 	act func(workspace string)
+	// exits are the next agent jobs' exit codes, in turn; 0 once spent.
+	exits []int
 }
 
 func (r *mailRunner) Run(_ context.Context, _, _ string, job JobDirs) (RunResult, error) {
@@ -327,12 +329,15 @@ func (r *mailRunner) Run(_ context.Context, _, _ string, job JobDirs) (RunResult
 		return nil
 	})
 	r.indexes, r.sessions = append(r.indexes, index), append(r.sessions, rj.SessionID)
-	events, act := r.events, r.act
+	events, act, exit := r.events, r.act, 0
+	if len(r.exits) > 0 {
+		exit, r.exits = r.exits[0], r.exits[1:]
+	}
 	r.mu.Unlock()
 	if act != nil {
 		act(job.Workspace)
 	}
-	return RunResult{Events: events}, nil
+	return RunResult{Events: events, ExitCode: exit}, nil
 }
 
 // fakeIntake stands in for fount-runner --mode intake: it writes what intake

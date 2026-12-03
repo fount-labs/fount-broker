@@ -41,7 +41,9 @@ type JobDirs struct {
 
 type RunResult struct {
 	// ExitCode is fount-runner's: 0 for ready for review or waiting for an
-	// answer, 1 for a failed job, 2 for a runner that couldn't start it.
+	// answer, 1 for a failed job, 2 for a runner that couldn't start it, 3
+	// for a job stopped as a model call was refused for credits
+	// (exitNoCredits).
 	ExitCode int
 	// Events is the runner's stdout, JSON lines, kept unread.
 	Events []byte
