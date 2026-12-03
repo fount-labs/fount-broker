@@ -288,8 +288,7 @@ func TestAJobsAnswerBecomesADraftWithItsBytes(t *testing.T) {
 		return err
 	})
 	text := string(raw)
-	for _, want := range []string{"Message-ID: " + d.MessageID, "Subject: Re: Q3 close", "See [1].", "[1] the Q3 statement (q3.pdf), page 4",
-		"Sent by Acme with Fount.", "reviewed by a person", privacyLink} {
+	for _, want := range []string{"Message-ID: " + d.MessageID, "Subject: Re: Q3 close", "See [1].", "[1] the Q3 statement (q3.pdf), page 4"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the bytes lack %q:\n%s", want, text)
 		}
@@ -572,21 +571,31 @@ func TestAReplyToAnOldApprovalEmailIsRefused(t *testing.T) {
 	}
 }
 
-func TestTheAcknowledgementGoesOnceByEdgeID(t *testing.T) {
+// A coordinator from before the acknowledgement was removed may have left
+// one owed: it is dropped, and nothing is sent.
+func TestAnAcknowledgementLeftOwedIsDroppedUnsent(t *testing.T) {
 	r := newSendRig(t, modeNotify)
-	if res := r.workerOp(r.w.ID, "op_ack", "setAcknowledge", switchArgs{On: true}); !res.OK {
-		t.Fatalf("setAcknowledge: %+v", res)
-	}
 	id := r.edge.deliver(r.mb, email{from: "dana@example.com", to: testWorkerAddr, subject: "Q3 close"})
 	r.pass()
 	th := onlyThread(t, r.threads(r.w.ID))
-	if err := r.c.Acknowledge(context.Background(), AckRequest{WorkerID: r.w.ID, ThreadID: th.ID, EdgeID: id, To: "dana@example.com"}); err != nil {
+	if err := r.c.change(r.w.ID, anyDevice, func(t *Tree) error {
+		return owe(t, pendingMail{Kind: "ack", ThreadID: th.ID, EdgeID: id, Requester: "dana@example.com"})
+	}); err != nil {
 		t.Fatal(err)
 	}
 	r.pass()
-	acks := r.send.sentTo("dana@example.com", "Re: Q3 close")
-	if len(acks) != 1 || !strings.Contains(string(r.send.raw[acks[0]]), "Received. We'll reply after review.") {
-		t.Fatalf("acks %v", acks)
+	var pending []pendingMail
+	r.c.view(r.w.ID, anyDevice, func(t *Tree) (err error) {
+		pending, err = loadPending(t)
+		return err
+	})
+	if len(pending) != 0 {
+		t.Fatalf("still owed: %+v", pending)
+	}
+	for _, sent := range r.send.sentTo("dana@example.com", "Re: Q3 close") {
+		if strings.Contains(string(r.send.raw[sent]), "Received.") {
+			t.Fatal("an acknowledgement was sent")
+		}
 	}
 }
 
@@ -699,7 +708,7 @@ func TestANoticeToSomeoneNotYetProvedIsSkipped(t *testing.T) {
 	if out.state != sendSkipped || out.failure != nil || len(out.delivery) != 1 || out.delivery[0].Detail != notProvenDetail {
 		t.Fatalf("notice: %+v", out)
 	}
-	for _, kind := range []string{sendKindReply, sendKindQuestion, sendKindAck} {
+	for _, kind := range []string{sendKindReply, sendKindQuestion} {
 		if out := refusedSend(notProven, &sendRecord{Kind: kind, To: []string{"lee@client.example"}}); out.state != sendFailed || out.failure.Code != CodeRecipientNotAllowed {
 			t.Errorf("%s: %+v", kind, out)
 		}

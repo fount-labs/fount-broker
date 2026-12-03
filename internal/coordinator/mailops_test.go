@@ -16,7 +16,7 @@ func TestMailSettingsOpsNameTheirRevision(t *testing.T) {
 	r := newMailRig(t, MailConfig{})
 	w, _ := r.worker()
 	s := r.settings(w.ID)
-	if s.AutoRunRev != 1 || s.RequestersRev != 1 || s.AcknowledgeRev != 0 {
+	if s.AutoRunRev != 1 || s.RequestersRev != 1 {
 		t.Fatalf("%+v", s)
 	}
 	// Two reviewers, both having seen the same settings.
@@ -97,7 +97,7 @@ func TestRemoveRequester(t *testing.T) {
 }
 
 // Every mail operation is role-checked against the worker's team log: the
-// requester list, automatic runs and the acknowledgement are an admin's; running held mail is any reviewer's who reaches the worker.
+// requester list and automatic runs are an admin's; running held mail is any reviewer's who reaches the worker.
 func TestMailOpsCheckTheRole(t *testing.T) {
 	f := newTeamFixture(t)
 	if err := f.c.SetMailbox(f.w1.ID, newMailbox(t, testWorkerAddr), nil); err != nil {
@@ -114,7 +114,6 @@ func TestMailOpsCheckTheRole(t *testing.T) {
 		args any
 	}{
 		{"setAutoRun", switchArgs{On: true}},
-		{"setAcknowledge", switchArgs{On: true}},
 		{"addRequester", requesterArgs{Address: "lee@client.example"}},
 		{"removeRequester", requesterArgs{Address: "kim@client.example"}},
 		{"routingSaved", routingSavedArgs{}},
@@ -130,7 +129,7 @@ func TestMailOpsCheckTheRole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := v.MailSettings; !s.AutoRun || !s.Acknowledge || s.requester("lee@client.example") == nil {
+	if s := v.MailSettings; !s.AutoRun || s.requester("lee@client.example") == nil {
 		t.Fatalf("the admin's operations didn't apply: %+v", v.MailSettings)
 	}
 	if code, out := do(t, reviewer, "GET", base+"/mail", ""); code != 200 || out["address"] != testWorkerAddr {

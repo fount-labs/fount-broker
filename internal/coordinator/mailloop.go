@@ -40,9 +40,6 @@ type MailConfig struct {
 	// Changes is the edge's batched listing (M). Nil lists each mailbox
 	// every SweepInterval.
 	Changes MailChanges
-	// Ack sends the fixed acknowledgement (decision 8). Nil with Send on is
-	// the coordinator's own, on the send journal; nil without sends none.
-	Ack Acknowledger
 	// Send turns sending on: the send journal posts through Service
 	// (sendclient.go), naming its generation as every call does. Off,
 	// nothing is sent: approved mail waits.
@@ -912,11 +909,6 @@ func (c *Coordinator) place(t *Tree, workerID string, mb *Mailbox, s *MailSettin
 		act.Outcome, act.Reason = outcomeJob, ""
 		if err := owe(t, pendingMail{Kind: pendingJob, ThreadID: th.ID, EdgeID: msg.ID, JobID: entry.JobID, Spec: spec, Requester: sender}); err != nil {
 			return act, err
-		}
-		if s.Acknowledge && c.cfg.Mail.Ack != nil {
-			if err := owe(t, pendingMail{Kind: pendingAck, ThreadID: th.ID, EdgeID: msg.ID, Requester: sender}); err != nil {
-				return act, err
-			}
 		}
 	case entry.Held == heldWaiting:
 		act.Outcome = outcomeHeld

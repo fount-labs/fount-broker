@@ -167,8 +167,8 @@ func TestAReplyWithoutSignOffIsSentByTheAgent(t *testing.T) {
 		t.Fatalf("delivered %d times", n)
 	}
 	text := string(r.send.raw[d.MessageID])
-	if !strings.Contains(text, "without a person reviewing it") || strings.Contains(text, "reviewed by a person") {
-		t.Fatalf("the footer:\n%s", text)
+	if strings.Contains(text, "Sent by") || strings.Contains(text, "fount.sh/privacy") {
+		t.Fatalf("a reply carries no footer:\n%s", text)
 	}
 	if notices := r.send.sentTo("dana@example.com", "A draft reply"); len(notices) != 0 {
 		t.Fatalf("notices %v", notices)
@@ -233,9 +233,6 @@ func TestAReplyWithoutSignOffIsHeldWithItsReason(t *testing.T) {
 			r.pass()
 			if n := r.send.count(r.send.delivered, d.MessageID); n != 0 {
 				t.Fatalf("delivered %d times", n)
-			}
-			if strings.Contains(string(mustSendBytes(t, r, d)), "without a person reviewing it") {
-				t.Fatal("a held draft's bytes say no one reviewed it")
 			}
 		})
 	}

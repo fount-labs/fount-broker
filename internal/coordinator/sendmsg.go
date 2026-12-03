@@ -34,8 +34,6 @@ const (
 	maxAttachmentBytes = 19 << 20
 	maxMessageBytes    = 25 << 20
 	maxReferences      = 128
-	// privacyLink is the footer's.
-	privacyLink = "https://fount.sh/privacy"
 )
 
 // outgoing is one email to build.
@@ -262,7 +260,7 @@ func replySubject(subject string) string {
 // renderBody is the agent's markdown as the email's text: each citation
 // [[path?page=N|alias]] becomes [n] over a Sources list, the files carried
 // are listed, and the footer closes it.
-func renderBody(markdown string, attached []string, footer string) string {
+func renderBody(markdown string, attached []string) string {
 	text, sources := markCitations(markdown)
 	sections := []string{strings.TrimRight(text, " \t\n")}
 	if len(attached) > 0 {
@@ -279,7 +277,6 @@ func renderBody(markdown string, attached []string, footer string) string {
 		}
 		sections = append(sections, strings.Join(lines, "\n"))
 	}
-	sections = append(sections, footer)
 	return strings.Join(sections, "\n\n") + "\n"
 }
 
@@ -386,21 +383,6 @@ func cutLast(s, sep string) (string, string, bool) {
 		return s[:i], s[i+len(sep):], true
 	}
 	return s, "", false
-}
-
-// footer is decision 13's: who the email is from, that an AI assistant
-// drafted it and, for a reply, that a person reviewed it, and the privacy
-// link. A reply's bytes carry the reviewed line from the start: nothing a
-// job drafts leaves without a person approving it.
-func footer(firm string, reviewed bool) string {
-	lines := []string{"--", "Sent by " + firm + " with Fount."}
-	if reviewed {
-		lines = append(lines, "Drafted by an AI assistant and reviewed by a person before it was sent.")
-	} else {
-		lines = append(lines, "Written by Fount automatically, without a person reviewing it.")
-	}
-	lines = append(lines, "How Fount handles your data: "+privacyLink)
-	return strings.Join(lines, "\n")
 }
 
 // Message-IDs (decision 14) are fm.<26>.<token>@<domain>, the shape the reply

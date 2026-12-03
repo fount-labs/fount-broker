@@ -18,7 +18,6 @@ import (
 //	addRequester    {address, baseRevision}       the requester list's
 //	removeRequester {address, baseRevision}       the requester list's
 //	setAutoRun      {on, baseRevision}            stored for old Desktops; gates nothing (permissions.md decision 11)
-//	setAcknowledge  {on, baseRevision}            the acknowledgement's (decision 8)
 //	setPaused       {on, baseRevision}            the worker's pause; the mail loop tells the edge (mailpush.go)
 //	routingSaved    {requestersRevision}          a device wrote that list to the edge
 
@@ -215,7 +214,6 @@ var mailWorkerOps = map[string]func() any{
 	"addRequester":    func() any { return &requesterArgs{} },
 	"removeRequester": func() any { return &removeRequesterArgs{} },
 	"setAutoRun":      func() any { return &switchArgs{} },
-	"setAcknowledge":  func() any { return &switchArgs{} },
 	"setPaused":       func() any { return &switchArgs{} },
 	"routingSaved":    func() any { return &routingSavedArgs{} },
 }
@@ -323,8 +321,6 @@ func (c *Coordinator) applyMailSettingsOp(mb *Mailbox, s *MailSettings, args any
 		rev := &s.AutoRunRev
 		on := &s.AutoRun
 		switch kind {
-		case "setAcknowledge":
-			on, rev = &s.Acknowledge, &s.AcknowledgeRev
 		case "setPaused":
 			on, rev = &s.Paused, &s.PausedRev
 		}

@@ -92,7 +92,7 @@ func (c *Coordinator) emailQuestion(t *Tree, th *threadRecord, mb *Mailbox, rs *
 			subject, inReplyTo, refs = replySubject(cmp.Or(m.Subject, th.Subject)), m.MessageID, m.references()
 		}
 		r := &sendRecord{ID: id, Kind: sendKindQuestion, ThreadID: th.ID, Attempt: 1, State: sendSending, To: []string{q.AskedOf}}
-		raw, err := c.buildOut(t, th, mb, r, parts, subject, inReplyTo, refs, questionText(q, rs.firm(mb)), nil, now)
+		raw, err := c.buildOut(t, th, mb, r, parts, subject, inReplyTo, refs, questionText(q), nil, now)
 		if err != nil {
 			return err
 		}
@@ -105,14 +105,14 @@ func (c *Coordinator) emailQuestion(t *Tree, th *threadRecord, mb *Mailbox, rs *
 }
 
 // questionText is a question email's body: the agent's question and its
-// detail, how to answer, and the footer of an email no person reviewed.
-func questionText(q *threadEntry, firm string) string {
+// detail, and how to answer.
+func questionText(q *threadEntry) string {
 	var b strings.Builder
 	b.WriteString("The email agent working on your request has a question:\n\n")
 	b.WriteString(strings.TrimSpace(q.Text) + "\n")
 	if detail := strings.TrimSpace(q.Detail); detail != "" {
 		b.WriteString("\n" + detail + "\n")
 	}
-	b.WriteString("\nReply to this email to answer. Your answer goes back to the email agent.\n\n" + footer(firm, false) + "\n")
+	b.WriteString("\nReply to this email to answer. Your answer goes back to the email agent.\n")
 	return b.String()
 }
