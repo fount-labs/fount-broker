@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
@@ -37,6 +38,8 @@ type fakeSendEdge struct {
 	strangers map[string]bool
 	// invites are the Message-IDs that came on POST /coordinator/invite.
 	invites map[string]bool
+	// unavailable is how many posts to answer 503 before taking one.
+	unavailable int
 }
 
 func newFakeSendEdge(t *testing.T) *fakeSendEdge {
@@ -54,6 +57,11 @@ func (f *fakeSendEdge) serve(w http.ResponseWriter, r *http.Request, body []byte
 			Message []byte `json:"message"`
 		}
 		json.Unmarshal(body, &req)
+		if f.unavailable > 0 {
+			f.unavailable--
+			http.Error(w, `{"error":"unavailable"}`, 503)
+			return
+		}
 		f.post(w, req.Message, false)
 	case "/sent/query":
 		var q struct {
@@ -349,6 +357,66 @@ func TestAnApprovedReplyIsSentOnceAcrossACrash(t *testing.T) {
 	}
 	if th, _ := r.c.thread(anyDevice, r.w.ID, th.ID); th.Status != StatusIdle {
 		t.Fatalf("status %s", th.Status)
+	}
+}
+
+func TestASendThatWillBeTriedAgainWakesTheLoopWhenDue(t *testing.T) {
+	r := newSendRig(t, modeNotify)
+	sendBackoff = func(int) time.Duration { return 20 * time.Millisecond }
+	th, e := r.drafted()
+	r.pass()
+	th, _ = r.c.thread(anyDevice, r.w.ID, th.ID)
+	r.send.mu.Lock()
+	r.send.unavailable = 1
+	r.send.mu.Unlock()
+	if res := r.approve(th, e, "op_ok", 1); !res.OK {
+		t.Fatalf("approve: %+v", res)
+	}
+	r.pass()
+	d := r.draft(th.ID, e.ID)
+	if n := r.send.count(r.send.delivered, d.MessageID); n != 0 {
+		t.Fatalf("delivered %d times through a 503", n)
+	}
+	var rec *sendRecord
+	if err := r.c.view(r.w.ID, anyDevice, func(tr *Tree) error {
+		ids, err := loadOutbox(tr)
+		if err != nil || len(ids) != 1 {
+			return errors.Join(err, errors.New("want one record in the outbox"))
+		}
+		rec, err = loadSend(tr, ids[0])
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rec.State != sendSending || rec.Retry != retryUnavailable || rec.NextAt.IsZero() {
+		t.Fatalf("after the 503: %+v", rec)
+	}
+	if v := r.draft(th.ID, e.ID).Send; v == nil || v.State != sendSending || v.Retry != retryUnavailable {
+		t.Fatalf("the thread doesn't say why it waits: %+v", v)
+	}
+	m := r.c.mail
+	m.mu.Lock()
+	clear(m.kicked)
+	m.mu.Unlock()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		m.mu.Lock()
+		kicked := m.kicked[r.w.ID]
+		m.mu.Unlock()
+		if kicked {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("nothing passed over the worker when its send was due again")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	r.pass()
+	if n := r.send.count(r.send.delivered, d.MessageID); n != 1 {
+		t.Fatalf("delivered %d times, want once", n)
+	}
+	if d = r.draft(th.ID, e.ID); d.Send.State != sendSent {
+		t.Fatalf("after the retry: %+v", d.Send)
 	}
 }
 
