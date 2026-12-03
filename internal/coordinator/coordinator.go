@@ -171,9 +171,6 @@ func New(cfg Config) (*Coordinator, error) {
 	c := &Coordinator{cfg: cfg, state: state, busy: map[string]bool{}, accountJobs: map[string]int{}, locks: map[string]*sync.Mutex{}, cancels: map[string]context.CancelFunc{}, queued: map[string]string{}, wake: make(chan struct{}, 1), passkeyChallenges: map[string]*passkeyChallenge{}}
 	if cfg.Mail.Send {
 		c.sender = serviceSender{service: cfg.Mail.Service}
-		if c.cfg.Mail.Ack == nil {
-			c.cfg.Mail.Ack = c
-		}
 		if c.cfg.Mail.Notices == nil {
 			c.cfg.Mail.Notices = ownerNotices{c}
 		}

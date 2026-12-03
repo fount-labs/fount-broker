@@ -22,7 +22,7 @@ import (
 // beside its threads:
 //
 //	record/mail/mailbox.json   the address and its keys
-//	record/mail/settings.json  requesters, automatic runs, the acknowledgement
+//	record/mail/settings.json  requesters, automatic runs
 //	record/mail/ledger.json    what was acted on (mailledger.go)
 //	record/mail/pending.json   what the coordinator still owes a message once acted on (mailintake.go)
 //	record/mail/handles.json   each reply-token handle's thread
@@ -183,10 +183,6 @@ type MailSettings struct {
 	// requester's mail always runs (permissions.md decision 11).
 	AutoRun    bool   `json:"autoRun"`
 	AutoRunRev uint64 `json:"autoRunRevision"`
-	// Acknowledge sends a requester the fixed acknowledgement when their
-	// request starts a turn (decision 8). Off by default.
-	Acknowledge    bool   `json:"acknowledge"`
-	AcknowledgeRev uint64 `json:"acknowledgeRevision"`
 	// RoutingUnsent is set when the requester list changed since the edge
 	// last took it. Since the security review (2026-11-19, H1) the edge
 	// takes an enrolled worker's list only from its coordinator (POST

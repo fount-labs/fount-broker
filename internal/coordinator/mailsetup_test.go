@@ -40,7 +40,6 @@ func vectorSetup() MailSetup {
 		Worker:         json.RawMessage(`{"address":"ap.smith@fountbox.com","name":"ap.smith","schema":2}`),
 		Reply:          SetupReply{Mode: modeFull, SignOff: true, Owner: "dana@example.com", Firm: "Smith CPA", AcceptDisclosure: true},
 		AutoRun:        true,
-		Acknowledge:    false,
 		RoutingVersion: 2,
 	}
 }
@@ -200,7 +199,7 @@ func TestOnlyAnAdminSetsUpAWorkersMail(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(v.Requesters) != 2 || !v.Requesters[0].AutoRun || !v.Requesters[1].AutoRun || v.Requesters[0].PairedBy != "added" || v.Requesters[0].DKIMDomain != "example.com" || v.Requesters[1].DKIMDomain != "client.example" ||
-		!v.AutoRun || v.Acknowledge || v.RoutingUnsent {
+		!v.AutoRun || v.RoutingUnsent {
 		t.Errorf("settings: %+v", v.MailSettings)
 	}
 	var rs replySettings

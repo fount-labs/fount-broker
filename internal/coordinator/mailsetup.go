@@ -69,8 +69,9 @@ type MailSetup struct {
 	// AutoRun is from old Desktops and ignored: a requester's mail always
 	// runs (permissions.md decision 11).
 	AutoRun bool `json:"autoRun"`
-	// Acknowledge sends the fixed acknowledgement (decision 8).
-	Acknowledge bool `json:"acknowledge"`
+	// Acknowledge is from old Desktops and ignored: the acknowledgement
+	// was removed (2026-12-02).
+	Acknowledge bool `json:"acknowledge,omitempty"`
 	// RoutingVersion is the version at which the device wrote exactly these
 	// requesters to the edge (PUT /routing), or 0 when it hasn't.
 	RoutingVersion uint64 `json:"routingVersion"`
@@ -217,7 +218,7 @@ func openMailSetupAnyEpoch(ring *Keyring, workerID string, sealed []byte) (*Mail
 
 // SetUpMail opens a sealed setup with the worker's DEK and gives the worker
 // everything in it in one commit: its address and keys, its requesters,
-// automatic runs and the acknowledgement, its reply mode, its instructions
+// automatic runs, its reply mode, its instructions
 // and its worker.json. Then its mail loop starts, with the mailbox enrolled
 // under this coordinator's generation when it has one.
 func (c *Coordinator) SetUpMail(device, workerID string, sealed []byte) error {
@@ -316,10 +317,6 @@ func writeMailSetup(t *Tree, s *MailSetup, device string, now time.Time) error {
 	if s.AutoRun != ms.AutoRun {
 		ms.AutoRun = s.AutoRun
 		ms.AutoRunRev++
-	}
-	if s.Acknowledge != ms.Acknowledge {
-		ms.Acknowledge = s.Acknowledge
-		ms.AcknowledgeRev++
 	}
 	if err := writeJSON(t, mailSettingsPath, ms); err != nil {
 		return err

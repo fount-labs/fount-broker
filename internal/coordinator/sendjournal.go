@@ -1,7 +1,6 @@
 package coordinator
 
 import (
-	"cmp"
 	"context"
 	"crypto/hmac"
 	"errors"
@@ -34,7 +33,7 @@ import (
 // restore, finds the send instead of making a second one: none or retryable
 // posts the same bytes again; done records the edge's results; in_doubt (the
 // edge stopped mid-send and won't send that ID again) is maybe_sent, which is
-// never resent under that ID. Notices and acknowledgements are records too,
+// never resent under that ID. Notices are records too,
 // made "sending" at once: nothing a person approves, nothing a job wrote.
 
 const (
@@ -43,7 +42,6 @@ const (
 
 	sendKindReply  = "reply"
 	sendKindNotice = "notice"
-	sendKindAck    = "ack"
 	// sendKindQuestion is a job's question emailed to its requester
 	// (questionmail.go).
 	sendKindQuestion = "question"
@@ -183,7 +181,7 @@ func loadOutbox(t *Tree) ([]string, error) {
 }
 
 // sendID is the record id for what parts name: derived, so making the same
-// notice or acknowledgement twice finds the first.
+// notice twice finds the first.
 func (c *Coordinator) sendID(workerID string, parts ...string) string {
 	return "snd_" + c.derivedPart(sendIDInfo, append([]string{workerID}, parts...)...)
 }
@@ -481,7 +479,7 @@ func refusedSend(err error, r *sendRecord) sendOutcome {
 			}
 			return out
 		case se.Code == "not_proven" || se.Code == "not_owner":
-			// A reply, question or acknowledgement goes only to someone who
+			// A reply or question goes only to someone who
 			// emailed, so the edge has them proved: this shouldn't happen.
 			return final(CodeRecipientNotAllowed)
 		case strings.Contains(msg, "lapse"):
@@ -593,45 +591,6 @@ func (r *sendRecord) view() *sendView {
 		}
 	}
 	return v
-}
-
-// Acknowledge is the coordinator's own Acknowledger (decision 8): the fixed
-// acknowledgement, a template and no model call, as a journal record whose
-// id and Message-ID come from the edge id, so a retry finds the first.
-func (c *Coordinator) Acknowledge(_ context.Context, req AckRequest) error {
-	return c.change(req.WorkerID, anyDevice, func(t *Tree) error {
-		id := c.sendID(req.WorkerID, sendKindAck, req.EdgeID)
-		if t.Has(sendPath(id)) {
-			return nil
-		}
-		th, err := loadThread(t, req.ThreadID)
-		if errors.Is(err, ErrNoThread) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		mb, err := loadMailbox(t)
-		if err != nil {
-			return err
-		}
-		rs, err := loadReplySettings(t)
-		if err != nil {
-			return err
-		}
-		subject, inReplyTo, refs := th.Subject, "", []string(nil)
-		if e := th.mailOn(req.EdgeID); e != nil {
-			subject, inReplyTo, refs = cmp.Or(e.Mail.Subject, th.Subject), e.Mail.MessageID, e.Mail.references()
-		}
-		text := "Received. We'll reply after review.\n\n" + footer(rs.firm(mb), false) + "\n"
-		r := &sendRecord{ID: id, Kind: sendKindAck, ThreadID: th.ID, Attempt: 1, State: sendSending, To: []string{req.To}}
-		raw, err := c.buildOut(t, th, mb, r, []string{sendKindAck, req.EdgeID}, replySubject(subject), inReplyTo, refs, text, nil, time.Now().UTC())
-		if err != nil {
-			return err
-		}
-		_, err = c.stageSend(t, req.WorkerID, r, raw)
-		return err
-	})
 }
 
 // buildOut builds r's bytes: its Message-ID from parts and the thread's reply

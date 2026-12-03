@@ -402,7 +402,7 @@ func (c *Coordinator) SendInvite(ctx context.Context, caller Caller, team, invit
 			return err
 		}
 		firm := rs.firm(mb)
-		text := inviteMailText(firm, m.Email, m.Role, code, time.Unix(m.Invite.Exp, 0)) + "\n" + footer(firm, false) + "\n"
+		text := inviteMailText(firm, m.Email, m.Role, code, time.Unix(m.Invite.Exp, 0))
 		part := c.derivedPart(messageIDInfo, from, sendKindNotice, "invite", team, invite)
 		r := &sendRecord{ID: id, Kind: sendKindInvite, Attempt: 1, State: sendSending, To: []string{m.Email},
 			MessageID: messageID(part, strings.ToLower(part[:16]), domainOf(mb.Address))}

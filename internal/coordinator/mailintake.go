@@ -10,30 +10,17 @@ import (
 )
 
 // What the coordinator owes a message once it is acted on: the agent job of
-// its turn, when it runs, and the fixed acknowledgement, when that is on.
+// its turn, when it runs.
 // Each is staged in record/mail/pending.json in the same tree change as the
 // thread operation and the ledger, then done after the commit, then dropped
 // in a change of its own. A crash between leaves it pending, and the next
 // sync does it again: the job is queued under an id made from the message's,
-// so it is queued once, and the Acknowledger must be idempotent by edge id.
-
-// Acknowledger sends the fixed acknowledgement (decision 8): a template, no
-// model call, from the worker's address to the requester. D builds it on the
-// send journal, with a Message-ID derived from EdgeID, so a retry sends it
-// once.
-type Acknowledger interface {
-	Acknowledge(ctx context.Context, req AckRequest) error
-}
-
-type AckRequest struct {
-	WorkerID string
-	ThreadID string
-	EdgeID   string
-	To       string
-}
+// so it is queued once.
 
 type pendingMail struct {
-	Kind     string `json:"kind"` // "job" or "ack"
+	// Kind is "job". An "ack" left by a coordinator from before the
+	// acknowledgement was removed (2026-12-02) is dropped unsent.
+	Kind     string `json:"kind"`
 	ThreadID string `json:"threadId"`
 	EdgeID   string `json:"edgeId"`
 	JobID    string `json:"jobId,omitempty"`
@@ -42,10 +29,7 @@ type pendingMail struct {
 	Requester string   `json:"requester,omitempty"`
 }
 
-const (
-	pendingJob = "job"
-	pendingAck = "ack"
-)
+const pendingJob = "job"
 
 func loadPending(t *Tree) ([]pendingMail, error) {
 	var p []pendingMail
@@ -92,10 +76,6 @@ func (c *Coordinator) runPending(ctx context.Context, workerID string) error {
 				break
 			}
 			_, err = c.enqueueAs(anyDevice, workerID, p.JobID, *p.Spec)
-		case pendingAck:
-			if ack := c.cfg.Mail.Ack; ack != nil {
-				err = ack.Acknowledge(ctx, AckRequest{WorkerID: workerID, ThreadID: p.ThreadID, EdgeID: p.EdgeID, To: p.Requester})
-			}
 		}
 		if err != nil {
 			// The error isn't logged: it can name the worker's files.

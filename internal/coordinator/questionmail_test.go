@@ -69,7 +69,7 @@ func TestAQuestionIsEmailedToTheRequester(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := decodedBody(t, m)
-	for _, want := range []string{"Which month?", "April: The statement's month", "Reply to this email to answer.", "without a person reviewing it"} {
+	for _, want := range []string{"Which month?", "April: The statement's month", "Reply to this email to answer."} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("the question email lacks %q:\n%s", want, body)
 		}

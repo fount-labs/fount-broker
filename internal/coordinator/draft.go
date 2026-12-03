@@ -385,8 +385,7 @@ func holdReason(t *Tree, th *threadRecord, s *MailSettings, jobID string, to []s
 }
 
 // agentSend sends e's draft as the agent, with no person's approval: its
-// bytes, built ByAgent, carry the footer saying no person reviewed it, and
-// its record is marked as the agent's, which its seal binds.
+// record is marked as the agent's, which its seal binds.
 func (c *Coordinator) agentSend(t *Tree, th *threadRecord, e *threadEntry, rev uint64, now time.Time) error {
 	d := e.Draft
 	r, err := loadSend(t, d.SendID)
@@ -432,7 +431,7 @@ func (c *Coordinator) buildDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *rep
 		ID: c.sendID(th.WorkerID, parts...), Kind: sendKindReply, ThreadID: th.ID, DraftID: draftID,
 		DraftRev: d.DraftRev, Attempt: attempt, State: sendDraft, To: d.To,
 	}
-	text := renderBody(d.Text, names, footer(rs.firm(mb), !d.ByAgent))
+	text := renderBody(d.Text, names)
 	raw, err := c.buildOut(t, th, mb, r, parts, d.Subject, d.InReplyTo, d.References, text, files, now)
 	if err != nil {
 		return err
@@ -522,7 +521,7 @@ func (c *Coordinator) problemNotice(t *Tree, workerID, threadID, kind, ref strin
 
 func (c *Coordinator) sendNoticeTo(t *Tree, th *threadRecord, mb *Mailbox, rs *replySettings, id string, parts []string, kind, to string, now time.Time) error {
 	words, firm := noticeText[kind], rs.firm(mb)
-	text := fmt.Sprintf(words[1], firm) + "\n\nOpen Fount to see it.\n\n" + footer(firm, false) + "\n"
+	text := fmt.Sprintf(words[1], firm) + "\n\nOpen Fount to see it.\n"
 	r := &sendRecord{ID: id, Kind: sendKindNotice, ThreadID: th.ID, Attempt: 1, State: sendSending, To: []string{to}}
 	raw, err := c.buildOut(t, th, mb, r, parts, fmt.Sprintf(words[0], firm), "", nil, text, nil, now)
 	if err != nil {

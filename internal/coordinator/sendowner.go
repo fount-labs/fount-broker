@@ -183,7 +183,7 @@ func (c *Coordinator) sendAccountNotice(key, kind, workerID string, until time.T
 		if kind == "bouncing" || kind == "resumed" {
 			body = fmt.Sprintf(words[1], firm)
 		}
-		text := body + "\n\n" + footer(firm, false) + "\n"
+		text := body + "\n"
 		part := c.derivedPart(messageIDInfo, workerID, sendKindNotice, "account", key)
 		r := &sendRecord{ID: id, Kind: sendKindNotice, Attempt: 1, State: sendSending, To: []string{to},
 			MessageID: messageID(part, strings.ToLower(part[:16]), domainOf(mb.Address))}

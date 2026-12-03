@@ -1113,39 +1113,6 @@ func TestARestartDoesntActTwice(t *testing.T) {
 	}
 }
 
-type countingAck struct {
-	mu   sync.Mutex
-	sent []AckRequest
-}
-
-func (a *countingAck) Acknowledge(_ context.Context, req AckRequest) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.sent = append(a.sent, req)
-	return nil
-}
-
-func TestTheAcknowledgementIsOffByDefault(t *testing.T) {
-	ack := &countingAck{}
-	r := newMailRig(t, MailConfig{Ack: ack})
-	w, mb := r.worker()
-	r.edge.deliver(mb, email{from: "dana@example.com", to: testWorkerAddr})
-	r.pass()
-	if len(ack.sent) != 0 {
-		t.Fatalf("acknowledged while off: %+v", ack.sent)
-	}
-	if res := r.workerOp(w.ID, "op_ack", "setAcknowledge", switchArgs{On: true}); !res.OK || res.Revision != 1 {
-		t.Fatalf("setAcknowledge: %+v", res)
-	}
-	r.edge.deliver(mb, email{from: "dana@example.com", to: testWorkerAddr})
-	r.edge.deliver(mb, email{from: "eve@else.example", to: testWorkerAddr})
-	r.pass()
-	r.pass()
-	if len(ack.sent) != 1 || ack.sent[0].To != "dana@example.com" {
-		t.Fatalf("acknowledgements: %+v", ack.sent)
-	}
-}
-
 type fakeChanges struct {
 	mu      sync.Mutex
 	pages   []ChangesPage
