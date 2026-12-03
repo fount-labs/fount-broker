@@ -198,6 +198,22 @@ func TestAReplyWithoutSignOffIsSentByTheAgent(t *testing.T) {
 	}
 }
 
+// The agent's reply is sent from its job's end, which no mail passes over:
+// it has the mail loop pass over the worker at once, not at the next sweep.
+func TestAnAgentsReplyWakesTheMailLoop(t *testing.T) {
+	r := newAgentSendRig(t)
+	_, d := r.replied("Q3 close")
+	if d.State != draftSent {
+		t.Fatalf("reply %+v", d)
+	}
+	r.c.mail.mu.Lock()
+	kicked := r.c.mail.kicked[r.w.ID]
+	r.c.mail.mu.Unlock()
+	if !kicked {
+		t.Fatal("the reply waits for the next sweep: nothing passes over the worker")
+	}
+}
+
 // A reply waits for a reviewer, with why, when the worker was paused or a
 // recipient's mail doesn't run by itself.
 func TestAReplyWithoutSignOffIsHeldWithItsReason(t *testing.T) {
