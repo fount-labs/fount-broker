@@ -110,8 +110,9 @@ func TestAChangeThatTakesAwayIsCountedBeforeItIsAcknowledged(t *testing.T) {
 	}
 }
 
-// Discarding a draft and lowering the worker's reply settings are counted.
-func TestLoweringRepliesAndDiscardingADraftAreCounted(t *testing.T) {
+// Discarding a draft is counted; setReplyMode, whose mode is ignored, is
+// counted only when it changes the notice owner.
+func TestDiscardingADraftIsCounted(t *testing.T) {
 	r := newCountedRig(t)
 	s := sendRigOn(t, r.mailRig, modeFull)
 	th, e := s.drafted()
@@ -127,8 +128,8 @@ func TestLoweringRepliesAndDiscardingADraftAreCounted(t *testing.T) {
 	if res := r.workerOp(s.w.ID, "op_default", "setReplyMode", a); !res.OK {
 		t.Fatalf("setReplyMode: %+v", res)
 	}
-	if got := r.v.count().Count; got != before+2 {
-		t.Fatalf("lowering the reply settings left the vault at %d, from %d", got, before)
+	if got := r.v.count().Count; got != before+1 {
+		t.Fatalf("an old Desktop's notify moved the vault to %d, from %d", got, before)
 	}
 }
 

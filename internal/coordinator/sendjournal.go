@@ -108,8 +108,8 @@ type sendRecord struct {
 	// the record's identity, hash and approval, which the driver checks
 	// before it posts.
 	Approval *approval `json:"approval,omitempty"`
-	// Agent says the agent sent a reply without a person's approval, on a
-	// worker on full without sign-off (draft.go agentSend).
+	// Agent says the agent sent a reply without a person's approval
+	// (draft.go agentSend).
 	Agent    bool         `json:"agent,omitempty"`
 	Seal     string       `json:"seal,omitempty"`
 	Delivery []delivered  `json:"delivery,omitempty"`

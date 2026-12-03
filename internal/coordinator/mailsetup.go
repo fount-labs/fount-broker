@@ -87,8 +87,8 @@ type SetupRequester struct {
 	AutoRun    bool   `json:"autoRun"`
 }
 
-// SetupReply is the worker's reply settings (draft.go): notify, or full
-// with signOff, which needs the disclosure accepted; the owner (a
+// SetupReply is the worker's reply settings (draft.go). Mode, SignOff and
+// AcceptDisclosure are from old Desktops and ignored; the owner (a
 // requester) whose address notices go to first; and the firm footers name.
 type SetupReply struct {
 	Mode             string `json:"mode"`
@@ -176,11 +176,8 @@ func (s *MailSetup) check() error {
 		return fmt.Errorf("%w: worker.json is %s's, not %s's", ErrInvalid, named.Address, s.Mailbox.Address)
 	}
 	r := &s.Reply
-	if r.Mode != modeNotify && r.Mode != modeFull {
+	if !validReplyMode(r.Mode) {
 		return fmt.Errorf("%w: the reply mode is notify or full", ErrInvalid)
-	}
-	if code := (&replySettings{V: replySettingsV, Mode: modeNotify}).set(r.Mode, r.SignOff, r.AcceptDisclosure, "", time.Time{}); code != "" {
-		return fmt.Errorf("%w: %s", ErrInvalid, opMessages[code])
 	}
 	r.Firm = strings.Join(strings.Fields(r.Firm), " ")
 	if len([]rune(r.Firm)) > maxFirmChars {
@@ -331,9 +328,7 @@ func writeMailSetup(t *Tree, s *MailSetup, device string, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	if code := rs.set(s.Reply.Mode, s.Reply.SignOff, s.Reply.AcceptDisclosure, device, now); code != "" {
-		return fmt.Errorf("%w: %s", ErrInvalid, opMessages[code])
-	}
+	rs.Revision++
 	rs.Owner, rs.Firm = s.Reply.Owner, s.Reply.Firm
 	if err := writeJSON(t, replySettingsPath, rs); err != nil {
 		return err

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -47,8 +48,7 @@ const (
 )
 
 // A scope is the part of a worker's tree one job is given (docs/plans/
-// one-reply-mode.md phase 3 in the Fount repo): a job on a worker that
-// replies without sign-off reads only its own thread, the worker's Files,
+// one-reply-mode.md phase 3 in the Fount repo): a mail job reads only its own thread, the worker's Files,
 // instructions and memory, and its own session. The job has no route back
 // for files, and its scripts can read all of the workspace and the index, so
 // what materialize packs is everything it can read. Nil is the whole tree.
@@ -408,22 +408,21 @@ type givenRecord struct {
 
 func givenPath(jobID string) string { return prefixJobs + jobID + "/given.json" }
 
-// jobScopeOf is the scope of a job on threadID: nil, the whole worker,
-// unless the worker replies by email without sign-off, when it is the
-// thread's (docs/plans/one-reply-mode.md phase 3).
+// jobScopeOf is the scope of a job on threadID: the thread's, since every
+// worker replies by email without sign-off (docs/plans/one-reply-mode.md
+// phase 3, permissions.md decision 12). A job a device queued on a thread
+// the coordinator doesn't keep (POST /jobs) is a person's in the app, and
+// nothing it writes is emailed by itself, so it gets the whole worker (nil),
+// as it did before every worker was scoped.
 func jobScopeOf(t *Tree, threadID string) (*jobScope, error) {
-	rs, err := loadReplySettings(t)
-	if err != nil {
-		return nil, err
-	}
-	if rs.Mode != modeFull || rs.SignOff {
-		return nil, nil
-	}
 	sc := &jobScope{threadID: threadID}
 	if threadID == "" {
 		return sc, nil
 	}
 	th, err := loadThread(t, threadID)
+	if errors.Is(err, ErrNoThread) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}

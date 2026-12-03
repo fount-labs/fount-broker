@@ -18,14 +18,11 @@ import (
 // Message-ID derived from the draft id, its draft_rev and the attempt, with the
 // footer (decision 13). Approving sends exactly those bytes.
 //
-// How finished work reaches people is one setting per worker (permissions.md
-// §5, 2026-12-01): notify, where results stay in Fount, or full, by email,
-// with signOff saying a reviewer approves each reply first. Every thread on
-// the worker uses it. Notices (decision 8) follow it: under notify each
-// reviewer hears what's waiting without content; under full they get the
-// draft itself, which they can approve by replying (sendapproval.go). Under
-// full without sign-off the agent sends it itself (agentSend), unless a
-// check holds it for sign-off, with the reason on the draft.
+// How finished work reaches people (permissions.md §5, decision 12,
+// 2026-12-02): the agent sends each draft itself (agentSend), unless a check
+// holds it (holdReason), with the reason on the draft. A held draft is
+// approved in Fount only; every reviewer hears it's waiting without its
+// content (draftNotice).
 
 const (
 	entryDraft = "draft"
@@ -36,6 +33,7 @@ const (
 
 	draftContentResult = "result"
 
+	// modeNotify and modeFull are the reply modes old Desktops still send.
 	modeNotify = "notify"
 	modeFull   = "full"
 
@@ -88,18 +86,16 @@ type draftEntry struct {
 	// (draftfiles.go); every version stays in the worker root.
 	Edits []draftEdit `json:"edits,omitempty"`
 	// Asks are the approval emails sent to reviewers other than the owner
-	// on Full for this draft_rev, each with its own token (Ask is the
-	// owner's).
+	// for this draft_rev, each with its own token (Ask is the owner's),
+	// before approval by email was dropped.
 	Asks []approvalAsk `json:"asks,omitempty"`
 	// Send mirrors the journal record once it is sending.
 	Send *sendView `json:"send,omitempty"`
 	// SupersededBy is the newer draft made on the thread while this one
-	// was pending: its approval emails no longer send it (2026-11-25
-	// re-review, N6). It can still be approved in Fount.
+	// was pending. It can still be approved in Fount.
 	SupersededBy string `json:"supersededBy,omitempty"`
-	// ByAgent says the agent sent it without a person's approval, on a
-	// worker on full without sign-off. Held is why such a worker's draft
-	// waits for sign-off instead (holdReason).
+	// ByAgent says the agent sent it without a person's approval. Held is
+	// why it waits for a reviewer instead (holdReason).
 	ByAgent bool   `json:"byAgent,omitempty"`
 	Held    string `json:"held,omitempty"`
 }
@@ -110,12 +106,13 @@ type decidedBy struct {
 	Via string    `json:"via"`
 }
 
-// replySettings are how the worker's finished work reaches people
-// (permissions.md §5): Mode, notify or full, and for full SignOff; the
-// owner's address, which notices go to first; and the firm's name for the
-// footer. Revision is setReplyMode's base. Lowered is the revision at which
-// they last let out less: approval emails asked before it no longer count.
-// Disclosure is when and on which device email replies were last accepted.
+// replySettings are the worker's reply settings: the owner's address, which
+// notices go to first, and the firm's name for the footer. Revision is
+// setReplyMode's base. There is one way replies go (permissions.md decision
+// 12): by email to whoever asked, so Mode is always full and SignOff false;
+// both stay for old Desktops, which read them in thread headers. Disclosure
+// is when and on which device email replies were last accepted, from before
+// decision 12.
 type replySettings struct {
 	V          int              `json:"v"`
 	Mode       string           `json:"mode"`
@@ -123,7 +120,6 @@ type replySettings struct {
 	Owner      string           `json:"owner,omitempty"`
 	Firm       string           `json:"firm,omitempty"`
 	Revision   uint64           `json:"revision"`
-	Lowered    uint64           `json:"lowered,omitempty"`
 	Disclosure *replyDisclosure `json:"disclosure,omitempty"`
 }
 
@@ -139,59 +135,16 @@ func loadReplySettings(t *Tree) (*replySettings, error) {
 	return rs, err
 }
 
-// normalize reads settings from before v2, when a mode was per requester
-// and per thread: full and full_owner were reviewed by email, so they are
-// full with sign-off; off, unset and notify are notify. A worker whose mode
-// was never chosen is on notify: nothing leaves with content until someone
-// chooses.
+// normalize reads any stored settings as the one way replies go: notify, and
+// full with sign-off, are from before decision 12, and read as full.
 func (rs *replySettings) normalize() {
-	if rs.V < replySettingsV {
-		full := rs.Mode == modeFull || rs.Mode == "full_owner"
-		rs.V, rs.Mode, rs.SignOff = replySettingsV, modeNotify, false
-		if full {
-			rs.Mode, rs.SignOff = modeFull, true
-		}
-	}
-	if rs.Mode != modeFull {
-		rs.Mode, rs.SignOff = modeNotify, false
-	}
+	rs.V, rs.Mode, rs.SignOff = replySettingsV, modeFull, false
 }
 
-// replyRank orders settings by what they let out without a person in Fount.
-func replyRank(mode string, signOff bool) int {
-	switch {
-	case mode == modeFull && !signOff:
-		return 3
-	case mode == modeFull:
-		return 2
-	}
-	return 1
-}
-
-func (rs *replySettings) rank() int {
-	return replyRank(rs.Mode, rs.SignOff)
-}
-
-// set moves rs to mode and signOff at the next revision, or says why not.
-// Letting out more needs the disclosure accepted on device, which is kept;
-// letting out less marks the revision Lowered.
-func (rs *replySettings) set(mode string, signOff, acceptDisclosure bool, device string, now time.Time) OpCode {
-	if mode != modeFull {
-		signOff = false
-	}
-	was, next := rs.rank(), replyRank(mode, signOff)
-	if next > was && !acceptDisclosure {
-		return CodeNeedsDisclosure
-	}
-	rs.V, rs.Mode, rs.SignOff = replySettingsV, mode, signOff
-	rs.Revision++
-	switch {
-	case next > was:
-		rs.Disclosure = &replyDisclosure{At: now, Device: device}
-	case next < was:
-		rs.Lowered = rs.Revision
-	}
-	return ""
+// validReplyMode says mode is one an old Desktop may still send to
+// setReplyMode or mail setup, which takes it and ignores it.
+func validReplyMode(mode string) bool {
+	return mode == "" || mode == modeNotify || mode == modeFull
 }
 
 func (rs *replySettings) firm(mb *Mailbox) string {
@@ -353,10 +306,8 @@ func (c *Coordinator) makeDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *repl
 		AgentText: strings.TrimSpace(turn.Text), Text: strings.TrimSpace(turn.Text),
 	}
 	th.replyTo(d, domainOf(mb.Address))
-	if rs.Mode == modeFull && !rs.SignOff {
-		d.Held = holdReason(t, th, s, turn.JobID, d.To)
-		d.ByAgent = d.Held == ""
-	}
+	d.Held = holdReason(t, th, s, turn.JobID, d.To)
+	d.ByAgent = d.Held == ""
 	d.Files = slices.Clone(turn.Outputs)
 	if len(d.Files) > 0 {
 		sources := map[string]outboxSource{}
@@ -398,8 +349,8 @@ func (c *Coordinator) makeDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *repl
 	return true, c.draftNotice(t, th, mb, rs, id, d, now)
 }
 
-// Why a reply on a worker on full without sign-off waits for sign-off
-// (permissions.md §5, "When a reply without sign-off is held").
+// Why a reply waits for a reviewer in Fount (permissions.md §5, "When a reply
+// is held").
 const (
 	// heldUnscoped: the job was given more than its thread and the
 	// worker's Files, as a job that started before the setting was.
@@ -413,7 +364,7 @@ const (
 	heldRecipient = "recipient"
 )
 
-// holdReason is why jobID's reply to to can't go without sign-off, or "".
+// holdReason is why jobID's reply to to waits for a reviewer, or "".
 func holdReason(t *Tree, th *threadRecord, s *MailSettings, jobID string, to []string) string {
 	switch {
 	case !ranScoped(t, jobID):
@@ -509,9 +460,8 @@ func binding(to, paths []string, files []outFile, hash string) string {
 }
 
 // The notices (decisions 8 and 10). Each is a journal record sent at once to
-// every reviewer (reviewers.go), without content except the approval email
-// to a reviewer on Full, with an id from what it is about and to whom, so
-// each goes once.
+// every reviewer (reviewers.go), without content, with an id from what it is
+// about and to whom, so each goes once.
 const (
 	noticeDraft     = "draft_ready"
 	noticeQuestion  = "question_waiting"
@@ -521,7 +471,7 @@ const (
 )
 
 var noticeText = map[string][2]string{
-	noticeDraft:     {"A draft reply is ready in %s", "A draft reply is waiting for review in %s. Nothing is sent until someone approves it in Fount."},
+	noticeDraft:     {"A reply is waiting for you in %s", "A reply in %s is waiting for review. Nothing is sent until someone approves it in Fount."},
 	noticeQuestion:  {"A question is waiting in %s", "A job in %s asked a question. It waits until someone answers it in Fount."},
 	noticeJobFailed: {"A job failed in %s", "A job failed in %s. Nothing was sent."},
 	noticeHeld:      {"An email is waiting in %s", "An email to %s is held until someone decides what to do with it."},
@@ -582,9 +532,10 @@ func (c *Coordinator) sendNoticeTo(t *Tree, th *threadRecord, mb *Mailbox, rs *r
 	return err
 }
 
-// draftNotice tells every reviewer a draft is waiting (decision 27), each
-// once per draft_rev: under full the approval email, under notify a notice
-// without content. The reviewers are reviewers().
+// draftNotice tells every reviewer a held draft is waiting (decision 27),
+// each once per draft_rev, without its content: a held reply is approved in
+// Fount only (permissions.md §5, decided 2026-12-02), so there's no approval
+// email. The reviewers are reviewers().
 func (c *Coordinator) draftNotice(t *Tree, th *threadRecord, mb *Mailbox, rs *replySettings, draftID string, d *draftEntry, now time.Time) error {
 	s, err := loadMailSettings(t)
 	if err != nil {
@@ -599,12 +550,7 @@ func (c *Coordinator) draftNotice(t *Tree, th *threadRecord, mb *Mailbox, rs *re
 		if t.Has(sendPath(id)) {
 			continue
 		}
-		if rs.Mode != modeFull {
-			err = c.sendNoticeTo(t, th, mb, rs, id, parts, noticeDraft, to, now)
-		} else {
-			err = c.askApproval(t, th, mb, rs, id, draftID, d, to, s.requester(to) != nil, now)
-		}
-		if err != nil {
+		if err := c.sendNoticeTo(t, th, mb, rs, id, parts, noticeDraft, to, now); err != nil {
 			return err
 		}
 	}
@@ -639,8 +585,7 @@ type draftView struct {
 	// Edits are the members' saves of its files (draftfiles.go), oldest
 	// first.
 	Edits []editView `json:"edits,omitempty"`
-	// Held is why a draft on a worker on full without sign-off waits for
-	// sign-off (holdReason).
+	// Held is why a draft waits for a reviewer (holdReason).
 	Held string `json:"held,omitempty"`
 }
 

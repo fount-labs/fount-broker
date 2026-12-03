@@ -2,7 +2,6 @@ package coordinator
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,27 +10,16 @@ import (
 	"time"
 )
 
-// newAgentSendRig is a send rig whose worker replies by email without
-// sign-off, on an enrolled coordinator, so the edge takes the requester
-// list.
+// newAgentSendRig is a send rig on an enrolled coordinator, so the edge
+// takes the requester list and nothing holds a reply for it.
 func newAgentSendRig(t *testing.T) *sendRig {
 	t.Helper()
-	r := sendRigOn(t, genRig(t, MailConfig{Send: true}), modeNotify)
-	r.setReply(modeFull, false)
+	r := sendRigOn(t, genRig(t, MailConfig{Send: true}), modeFull)
 	r.pass()
 	if s := r.settings(r.w.ID); s.RoutingUnsent {
 		t.Fatalf("the edge hasn't the requesters: %+v", s)
 	}
 	return r
-}
-
-func (r *sendRig) setReply(mode string, signOff bool) {
-	r.t.Helper()
-	rev := r.replySettings().Revision
-	a := replyModeArgs{Mode: mode, SignOff: signOff, Owner: "dana@example.com", Firm: "Acme", AcceptDisclosure: true, BaseRevision: rev}
-	if res := r.workerOp(r.w.ID, fmt.Sprintf("op_reply_%d", rev), "setReplyMode", a); !res.OK {
-		r.t.Fatalf("setReplyMode: %+v", res)
-	}
 }
 
 // replied delivers a request from dana with subject and waits for the
@@ -139,28 +127,19 @@ func TestAJobWithoutSignOffIsGivenOnlyItsThreadAndFiles(t *testing.T) {
 	}
 }
 
-// With sign-off a job is given the whole worker, as before.
-func TestAJobWithSignOffIsGivenTheWholeWorker(t *testing.T) {
+// A job queued on a thread the coordinator doesn't keep (POST /jobs) is
+// given the whole worker: it has no email side, and a reply it produced
+// would be held as unscoped.
+func TestAJobOnAnUnkeptThreadIsGivenTheWholeWorker(t *testing.T) {
 	r := newSendRig(t, modeFull)
-	first, _ := r.replied("Q3 close")
-	otherHash, _ := r.seed(first.Folder)
-	th, d := r.replied("Payroll")
-	if d.ByAgent || d.State != draftPending {
-		t.Fatalf("draft %+v", d)
-	}
-	seen, index, _ := r.lastRun()
-	for _, want := range []string{"threads/" + first.Folder + "/statement.pdf", ".fount/conversations/ses_other.json", ".fount/subagent-sessions/subagent_x.json"} {
-		if !slices.Contains(seen, want) {
-			t.Errorf("the job lacks %s", want)
+	if err := r.c.view(r.w.ID, anyDevice, func(tr *Tree) error {
+		sc, err := jobScopeOf(tr, "thr_not_kept")
+		if err != nil || sc != nil {
+			t.Fatalf("scope %+v, %v", sc, err)
 		}
-	}
-	for _, want := range []string{"manifest.json", "content_chunks.lance/data.lance", "pages/" + otherHash + ".document.json"} {
-		if !slices.Contains(index, want) {
-			t.Errorf("the index lacks %s", want)
-		}
-	}
-	if j, _ := r.c.Job(mailJobIDOf(t, th)); j.Scoped {
-		t.Fatalf("job %+v", j)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -219,18 +198,15 @@ func TestAReplyWithoutSignOffIsSentByTheAgent(t *testing.T) {
 	}
 }
 
-// A reply waits for sign-off, with why, when its job wasn't scoped, the
-// worker was paused, or a recipient's mail doesn't run by itself; and is an
-// ordinary sign-off draft when the setting was lowered while it ran.
+// A reply waits for a reviewer, with why, when the worker was paused or a
+// recipient's mail doesn't run by itself.
 func TestAReplyWithoutSignOffIsHeldWithItsReason(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		// during runs inside the job.
 		during func(r *sendRig)
-		before func(r *sendRig)
 		held   string
 	}{
-		{name: "unscoped", before: func(r *sendRig) { r.setReply(modeFull, true) }, during: func(r *sendRig) { r.setReply(modeFull, false) }, held: heldUnscoped},
 		{name: "paused", during: func(r *sendRig) {
 			if res := r.workerOp(r.w.ID, "op_pause", "setPaused", switchArgs{On: true}); !res.OK {
 				r.t.Errorf("setPaused: %+v", res)
@@ -246,13 +222,9 @@ func TestAReplyWithoutSignOffIsHeldWithItsReason(t *testing.T) {
 				return writeJSON(t, mailSettingsPath, s)
 			})
 		}, held: heldRecipient},
-		{name: "lowered", during: func(r *sendRig) { r.setReply(modeFull, true) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newAgentSendRig(t)
-			if c.before != nil {
-				c.before(r)
-			}
 			r.runner.act = func(string) { c.during(r) }
 			_, d := r.replied("Q3 close")
 			if d.ByAgent || d.State != draftPending || d.Held != c.held || d.Approval != nil {
@@ -266,6 +238,28 @@ func TestAReplyWithoutSignOffIsHeldWithItsReason(t *testing.T) {
 				t.Fatal("a held draft's bytes say no one reviewed it")
 			}
 		})
+	}
+}
+
+// A job with no record of being scoped, such as one from before every mail
+// job was, or one given the whole worker, has its reply held.
+func TestAnUnscopedJobsReplyIsHeld(t *testing.T) {
+	r := newAgentSendRig(t)
+	th, _ := r.replied("Q3 close")
+	if err := r.c.view(r.w.ID, anyDevice, func(tr *Tree) error {
+		s, err := loadMailSettings(tr)
+		if err != nil {
+			return err
+		}
+		if why := holdReason(tr, th, s, mailJobIDOf(t, th), []string{"dana@example.com"}); why != "" {
+			t.Errorf("the scoped job's reply: %q", why)
+		}
+		if why := holdReason(tr, th, s, "j_whole_worker", []string{"dana@example.com"}); why != heldUnscoped {
+			t.Errorf("an unscoped job's reply: %q", why)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -1,6 +1,7 @@
 package coordinator
 
 import (
+	"fmt"
 	"testing"
 )
 
@@ -16,21 +17,23 @@ func (r *sendRig) replySettings() replySettings {
 	return *rs
 }
 
-// A reply.json from before one setting per worker loads as what it did:
-// full and full_owner had a reviewer approve every reply, so they are full
-// with sign-off; off, unset and notify are notify.
-func TestOldReplySettingsLoadAsWhatTheyDid(t *testing.T) {
-	for mode, want := range map[string]replySettings{
-		"full":       {V: 2, Mode: modeFull, SignOff: true, Owner: "dana@example.com", Revision: 4},
-		"full_owner": {V: 2, Mode: modeFull, SignOff: true, Owner: "dana@example.com", Revision: 4},
-		"notify":     {V: 2, Mode: modeNotify, Owner: "dana@example.com", Revision: 4},
-		"off":        {V: 2, Mode: modeNotify, Owner: "dana@example.com", Revision: 4},
-		"":           {V: 2, Mode: modeNotify, Owner: "dana@example.com", Revision: 4},
+// Any stored reply mode loads as the one way replies go (permissions.md
+// decision 12): by email to whoever asked, without sign-off.
+func TestOldReplySettingsLoadAsFull(t *testing.T) {
+	want := replySettings{V: 2, Mode: modeFull, Owner: "dana@example.com", Revision: 4}
+	for _, stored := range []string{
+		`{"mode":"full","owner":"dana@example.com","revision":4}`,
+		`{"mode":"full_owner","owner":"dana@example.com","revision":4}`,
+		`{"mode":"notify","owner":"dana@example.com","revision":4}`,
+		`{"mode":"off","owner":"dana@example.com","revision":4}`,
+		`{"owner":"dana@example.com","revision":4}`,
+		`{"v":2,"mode":"full","signOff":true,"owner":"dana@example.com","revision":4}`,
+		`{"v":2,"mode":"notify","owner":"dana@example.com","revision":4}`,
 	} {
-		t.Run(mode, func(t *testing.T) {
-			r := newSendRig(t, modeNotify)
+		t.Run(stored, func(t *testing.T) {
+			r := newSendRig(t, modeFull)
 			err := r.c.change(r.w.ID, anyDevice, func(tr *Tree) error {
-				return tr.Write(replySettingsPath, []byte(`{"mode":"`+mode+`","owner":"dana@example.com","revision":4}`))
+				return tr.Write(replySettingsPath, []byte(stored))
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -42,60 +45,34 @@ func TestOldReplySettingsLoadAsWhatTheyDid(t *testing.T) {
 	}
 }
 
-// Letting out more needs the disclosure accepted, which is kept with when
-// and where, and notify has no sign-off. Each change shows on the thread's
-// header.
-func TestSetReplyModeAsksForTheDisclosureAndSignOff(t *testing.T) {
-	r := newSendRig(t, modeNotify)
+// setReplyMode still takes an old Desktop's mode, sign-off and disclosure,
+// and ignores them; the owner and firm still change.
+func TestSetReplyModeIgnoresTheMode(t *testing.T) {
+	r := newSendRig(t, modeFull)
 	th, _ := r.drafted()
 	set := func(id string, a replyModeArgs) OpResult {
 		t.Helper()
 		a.BaseRevision = r.replySettings().Revision
 		return r.workerOp(r.w.ID, id, "setReplyMode", a)
 	}
-	full := replyModeArgs{Mode: modeFull, SignOff: true, Owner: "dana@example.com"}
-	if res := set("op_1", full); res.OK || res.Code != CodeNeedsDisclosure {
-		t.Fatalf("full without the disclosure: %+v", res)
-	}
-	if rs := r.replySettings(); rs.Mode != modeNotify || rs.Disclosure != nil {
-		t.Fatalf("a refused change landed: %+v", rs)
-	}
-	full.AcceptDisclosure = true
-	if res := set("op_3", full); !res.OK {
-		t.Fatalf("full: %+v", res)
-	}
-	rs := r.replySettings()
-	if rs.Mode != modeFull || !rs.SignOff || rs.Disclosure == nil || rs.Disclosure.Device != anyDevice || rs.Disclosure.At.IsZero() || rs.Lowered != 0 {
-		t.Fatalf("on full: %+v", rs)
-	}
-	if h, _ := r.c.thread(anyDevice, r.w.ID, th.ID); h.header().ReplyMode != modeFull || !h.header().SignOff {
-		t.Fatalf("the header: %+v", h.header())
-	}
-	// Dropping sign-off lets out more again.
-	if res := set("op_5", replyModeArgs{Mode: modeFull}); res.OK || res.Code != CodeNeedsDisclosure {
-		t.Fatalf("full without sign-off, without the disclosure: %+v", res)
-	}
-	if res := set("op_6", replyModeArgs{Mode: modeFull, AcceptDisclosure: true}); !res.OK {
-		t.Fatalf("full without sign-off: %+v", res)
-	}
-	if rs := r.replySettings(); rs.Mode != modeFull || rs.SignOff || rs.Lowered != 0 {
-		t.Fatalf("without sign-off: %+v", rs)
-	}
-	if h, _ := r.c.thread(anyDevice, r.w.ID, th.ID); h.header().ReplyMode != modeFull || h.header().SignOff {
-		t.Fatalf("the header: %+v", h.header())
-	}
-	if res := set("op_4", replyModeArgs{Mode: modeNotify, SignOff: true}); !res.OK {
-		t.Fatalf("notify: %+v", res)
-	}
-	if rs := r.replySettings(); rs.Mode != modeNotify || rs.SignOff || rs.Lowered != rs.Revision || rs.Disclosure == nil {
-		t.Fatalf("on notify: %+v", rs)
-	}
-	if h, _ := r.c.thread(anyDevice, r.w.ID, th.ID); h.header().ReplyMode != modeNotify || h.header().SignOff {
-		t.Fatalf("the header: %+v", h.header())
+	for i, a := range []replyModeArgs{
+		{Mode: modeNotify, Owner: "dana@example.com", Firm: "Acme"},
+		{Mode: modeFull, SignOff: true, Owner: "dana@example.com", Firm: "Acme"},
+		{Mode: modeFull, AcceptDisclosure: true, Owner: "dana@example.com", Firm: "Acme"},
+	} {
+		if res := set(fmt.Sprintf("op_%d", i+1), a); !res.OK {
+			t.Fatalf("%+v: %+v", a, res)
+		}
+		if rs := r.replySettings(); rs.Mode != modeFull || rs.SignOff || rs.Firm != "Acme" {
+			t.Fatalf("after %+v: %+v", a, rs)
+		}
+		if h, _ := r.c.thread(anyDevice, r.w.ID, th.ID); h.header().ReplyMode != modeFull || h.header().SignOff {
+			t.Fatalf("the header: %+v", h.header())
+		}
 	}
 }
 
-// Setting up mail refuses full_owner, gone, and doesn't need an owner.
+// Setting up mail takes an old Desktop's notify, and doesn't need an owner.
 func TestMailSetupReplyNeedsNoOwner(t *testing.T) {
 	s := vectorSetup()
 	s.Reply = SetupReply{Mode: modeNotify}

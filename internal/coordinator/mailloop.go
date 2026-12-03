@@ -832,10 +832,10 @@ func (c *Coordinator) place(t *Tree, workerID string, mb *Mailbox, s *MailSettin
 	}
 
 	// What a reply on th is besides a turn of its own, decided here and
-	// below at "answer by email": first an approval by email (sendapproval.go),
+	// below at "answer by email": first a reply to an old approval email (sendapproval.go),
 	// which starts no turn; then, for a reply that would start one, an answer
 	// to th's waiting question.
-	approval, err := c.emailApproval(t, th, mb, s, msg, check, in, now)
+	approval, err := c.oldApprovalReply(th, mb, check, now)
 	if err != nil {
 		return act, err
 	}

@@ -158,8 +158,8 @@ func TestAReviewerGoesOnTheEdgesOwnerList(t *testing.T) {
 	}
 }
 
-// Every reviewer the edge took hears of a draft, a held email and a
-// question; one it hasn't taken yet doesn't.
+// Every reviewer the edge took hears of a held draft and a held email; one
+// it hasn't taken yet doesn't. A question goes to whoever asked.
 func TestAReviewerHearsOfDraftsHeldMailAndQuestions(t *testing.T) {
 	r := newTeamMailRig(t, modeNotify)
 	r.join()
@@ -168,7 +168,7 @@ func TestAReviewerHearsOfDraftsHeldMailAndQuestions(t *testing.T) {
 	th, _ := r.drafted()
 	r.pass()
 	for _, to := range []string{"dana@example.com", "maria@example.com"} {
-		if got := r.send.sentTo(to, "A draft reply is ready in Acme"); len(got) != 1 {
+		if got := r.send.sentTo(to, "A reply is waiting for you in Acme"); len(got) != 1 {
 			t.Fatalf("draft notices to %s: %v", to, got)
 		}
 	}
@@ -192,14 +192,14 @@ func TestAReviewerHearsOfDraftsHeldMailAndQuestions(t *testing.T) {
 		}
 	}
 	r.pass()
+	// The question is emailed to dana, who asked; an emailed question waits
+	// for no one in Fount, so no one hears of it there.
+	if got := r.send.sentTo("dana@example.com", "Re: Bank statements"); len(got) != 1 || !strings.Contains(r.sentRaw(got[0]), "Which month?") {
+		t.Fatalf("the question to dana: %v", got)
+	}
 	for _, to := range []string{"dana@example.com", "maria@example.com"} {
-		got := r.send.sentTo(to, "A question is waiting in Acme")
-		if len(got) != 1 {
+		if got := r.send.sentTo(to, "A question is waiting in Acme"); len(got) != 0 {
 			t.Fatalf("question notices to %s: %v", to, got)
-		}
-		raw := r.sentRaw(got[0])
-		if strings.Contains(raw, "Which month?") {
-			t.Fatalf("a question notice has content:\n%s", raw)
 		}
 	}
 }
@@ -244,55 +244,5 @@ func TestTheNewOwnerCapHoldsBackOnlyTheMember(t *testing.T) {
 	r.pass()
 	if got := r.edgeOwners(); got != "[dana@example.com lee@client.example maria@example.com]" {
 		t.Fatalf("later the edge holds %s", got)
-	}
-}
-
-// A reviewer on Full approves by email as the owner does; once they leave
-// the team their approval email stops working.
-func TestAReviewersEmailApprovalNeedsThemStillOnTheTeam(t *testing.T) {
-	for _, leave := range []bool{false, true} {
-		t.Run(fmt.Sprint("leave=", leave), func(t *testing.T) {
-			r := newTeamMailRig(t, modeFull)
-			r.join()
-			r.pass()
-			r.intake.set(func(f *fakeIntake) { f.instruction, f.source, f.reply = "Yes.", "owner", true })
-			th, e := r.drafted()
-			r.pass()
-			asks := r.send.approvalsTo("maria@example.com")
-			if len(asks) != 1 {
-				t.Fatalf("maria's approval email: %v", asks)
-			}
-			if raw := r.sentRaw(asks[0]); !strings.Contains(raw, "waits in Fount until someone runs it") {
-				t.Fatalf("a member who isn't a requester is told their reply is a note:\n%s", raw)
-			}
-			// Maria never wrote on the thread: hers starts its own conversation.
-			if m, _ := r.send.message(t, asks[0]); m.Header.Get("Subject") != "Draft reply: Q3 close" || m.Header.Get("In-Reply-To") != "" {
-				t.Fatalf("maria's approval email: subject %q, in-reply-to %q", m.Header.Get("Subject"), m.Header.Get("In-Reply-To"))
-			}
-			if leave {
-				r.tt.drop("m_reviewer")
-				if err := r.tt.push(r.owner, "acme", nil); err != nil {
-					t.Fatal(err)
-				}
-			}
-			r.edge.deliver(r.mb, email{from: "maria@example.com", to: testWorkerAddr, subject: "Re: Draft reply: Q3 close", inReplyTo: asks[0]})
-			r.pass()
-			d := r.draft(th.ID, e.ID)
-			if leave {
-				if d.State != draftPending {
-					t.Fatalf("approved by someone who left: %s", d.State)
-				}
-				cur := r.waitStatus(r.w.ID, th.ID, StatusReview)
-				if !slices.ContainsFunc(cur.Entries, func(e threadEntry) bool {
-					return e.Code == "approval_refused" && strings.Contains(e.Args["reason"], "no longer reviews")
-				}) {
-					t.Fatal("the thread doesn't say why")
-				}
-				return
-			}
-			if d.State != draftSent || d.Approval.By != "maria@example.com" || d.Approval.Via != viaEmail || d.Approval.Member != "m_reviewer" {
-				t.Fatalf("maria's approval: %s %+v", d.State, d.Approval)
-			}
-		})
 	}
 }

@@ -47,12 +47,12 @@ func questionsOn(th *threadRecord) []threadEntry {
 	return out
 }
 
-// On full a job's question is emailed to the requester who asked, once, with
-// its content and the thread's token, and the reviewers get no notice of it.
-// Only that requester's signed reply answers it, even after a move to
-// notify, and resumes the job; a question the resumed job asks goes to them
-// too.
-func TestAQuestionOnFullIsEmailedToTheRequester(t *testing.T) {
+// A job's question is emailed to the requester who asked, once, with its
+// content and the thread's token, and the reviewers get no notice of it.
+// Only that requester's signed reply answers it and resumes the job; a
+// question the resumed job asks goes to them too, even after an old Desktop
+// sets notify.
+func TestAQuestionIsEmailedToTheRequester(t *testing.T) {
 	r := newTeamMailRig(t, modeFull)
 	r.join()
 	r.edge.coord.LimitNewOwners(0)
@@ -126,38 +126,15 @@ func TestAQuestionOnFullIsEmailedToTheRequester(t *testing.T) {
 	if last := resumes[len(resumes)-1]; last == nil || last.WaitID != "call_7" {
 		t.Fatalf("the reply didn't resume the job: %+v", last)
 	}
-	// The resumed job asked again, of dana, on notify now: it waits in Fount.
+	// The resumed job asked again, of dana: emailed too, notify or not.
 	r.waitStatus(r.w.ID, th.ID, StatusWaiting)
 	r.pass()
 	th, _ = r.c.thread(anyDevice, r.w.ID, th.ID)
-	if qs := questionsOn(th); len(qs) != 2 || qs[1].AskedOf != "dana@example.com" || qs[1].Emailed != nil || !qs[1].InFount {
+	if qs := questionsOn(th); len(qs) != 2 || qs[1].AskedOf != "dana@example.com" || qs[1].Emailed == nil || qs[1].InFount {
 		t.Fatalf("the second question %+v", qs)
 	}
-	if got := r.send.questionsTo("dana@example.com"); len(got) != 1 {
-		t.Fatalf("question emails after the move to notify: %v", got)
-	}
-}
-
-// On notify a question waits in Fount: no email with its content, and every
-// reviewer's notice, as before.
-func TestAQuestionOnNotifyWaitsInFount(t *testing.T) {
-	r := newTeamMailRig(t, modeNotify)
-	r.join()
-	r.edge.coord.LimitNewOwners(0)
-	r.pass()
-	th := askedOnFull(t, r)
-	r.pass()
-	if got := r.send.questionsTo("dana@example.com"); len(got) != 0 {
-		t.Fatalf("a question emailed on notify: %v", got)
-	}
-	for _, to := range []string{"dana@example.com", "maria@example.com"} {
-		if got := r.send.sentTo(to, "A question is waiting"); len(got) != 1 {
-			t.Fatalf("question notices to %s: %v", to, got)
-		}
-	}
-	th, _ = r.c.thread(anyDevice, r.w.ID, th.ID)
-	if q := questionsOn(th)[0]; q.Emailed != nil || !q.InFount || q.AskedOf != "dana@example.com" {
-		t.Fatalf("the question %+v", q)
+	if got := r.send.questionsTo("dana@example.com"); len(got) != 2 {
+		t.Fatalf("question emails after an old Desktop's notify: %v", got)
 	}
 }
 
@@ -165,7 +142,6 @@ func TestAQuestionOnNotifyWaitsInFount(t *testing.T) {
 func TestAQuestionIsEmailedOnlyWhenAReplyWouldAnswerIt(t *testing.T) {
 	const dana = "dana@example.com"
 	th := &threadRecord{Participants: []string{dana}}
-	full := &replySettings{Mode: modeFull, SignOff: true}
 	settings := func(change func(s *MailSettings)) *MailSettings {
 		s := &MailSettings{AutoRun: true, Requesters: []Requester{{Address: "Dana@Example.com", DKIMDomain: "example.com", AutoRun: true}}}
 		if change != nil {
@@ -173,30 +149,25 @@ func TestAQuestionIsEmailedOnlyWhenAReplyWouldAnswerIt(t *testing.T) {
 		}
 		return s
 	}
-	if !answersByMail(th, full, settings(nil), dana) {
-		t.Fatal("a requester on full isn't emailed")
+	if !answersByMail(th, settings(nil), dana) {
+		t.Fatal("a requester isn't emailed")
 	}
-	if !answersByMail(th, &replySettings{Mode: modeFull}, settings(nil), dana) {
-		t.Fatal("full without sign-off isn't emailed")
-	}
-	if !answersByMail(th, full, settings(func(s *MailSettings) { s.AutoRun = false }), dana) {
+	if !answersByMail(th, settings(func(s *MailSettings) { s.AutoRun = false }), dana) {
 		t.Fatal("automatic runs off, which gates nothing, stopped the email")
 	}
 	for why, c := range map[string]struct {
 		th *threadRecord
-		rs *replySettings
 		s  *MailSettings
 		to string
 	}{
-		"notify":                {th, &replySettings{Mode: modeNotify}, settings(nil), dana},
-		"paused":                {th, full, settings(func(s *MailSettings) { s.Paused = true }), dana},
-		"work started in Fount": {th, full, settings(nil), ""},
-		"not a requester":       {th, full, settings(func(s *MailSettings) { s.Requesters = nil }), dana},
-		"each job confirmed":    {th, full, settings(func(s *MailSettings) { s.Requesters[0].AutoRun = false }), dana},
-		"no signing domain":     {th, full, settings(func(s *MailSettings) { s.Requesters[0].DKIMDomain = "" }), dana},
-		"not on the thread":     {&threadRecord{}, full, settings(nil), dana},
+		"paused":                {th, settings(func(s *MailSettings) { s.Paused = true }), dana},
+		"work started in Fount": {th, settings(nil), ""},
+		"not a requester":       {th, settings(func(s *MailSettings) { s.Requesters = nil }), dana},
+		"each job confirmed":    {th, settings(func(s *MailSettings) { s.Requesters[0].AutoRun = false }), dana},
+		"no signing domain":     {th, settings(func(s *MailSettings) { s.Requesters[0].DKIMDomain = "" }), dana},
+		"not on the thread":     {&threadRecord{}, settings(nil), dana},
 	} {
-		if answersByMail(c.th, c.rs, c.s, c.to) {
+		if answersByMail(c.th, c.s, c.to) {
 			t.Errorf("%s: emailed", why)
 		}
 	}
