@@ -290,12 +290,20 @@ func (th *threadRecord) stopJob(id string, rev uint64) {
 	}
 }
 
+// queuedReason is the Queued of a turn whose job is cur.
+func queuedReason(cur jobView) string {
+	if cur.State == JobQueued {
+		return cur.Queued
+	}
+	return ""
+}
+
 // jobView is what followJobs reads of a job in the queue.
 type jobView struct {
 	State JobState
 	Error string
 	// Queued is why a queued job hasn't started, once the scheduler has
-	// tried it (queuedBusy, queuedWaiting).
+	// tried it (queuedBusy, queuedWaiting), or queuedCredits.
 	Queued string
 }
 
@@ -357,8 +365,9 @@ func (th *threadRecord) followJobs(jobs map[string]jobView, left func(jobID stri
 			changed = true
 			continue
 		}
-		if live != nil && live.Queued != "" {
-			live.Queued, live.Rev = "", rev
+		if want := queuedReason(cur); live != nil && live.Queued != want {
+			// A job that ran and now waits for credits is queued again.
+			live.Queued, live.Rev = want, rev
 		}
 		switch {
 		case cur.State == JobRunning && live == nil:
@@ -430,8 +439,13 @@ func (c *Coordinator) follow(t *Tree, th *threadRecord) (bool, error) {
 	for _, j := range th.Jobs {
 		if held, ok := c.state.Jobs[j.ID]; ok {
 			jobs[j.ID] = jobView{State: held.State, Error: held.Error}
-			if held.State == JobQueued {
+			switch held.State {
+			case JobQueued:
 				jobs[j.ID] = jobView{State: held.State, Queued: c.queued[j.ID]}
+			case JobWaitingCredits:
+				// The thread sees a queued job, whose turn says it waits
+				// for credits.
+				jobs[j.ID] = jobView{State: JobQueued, Queued: queuedCredits}
 			}
 		}
 	}
@@ -549,7 +563,9 @@ type turnView struct {
 	Files []attachmentView `json:"files,omitempty"`
 	Live  bool             `json:"live,omitempty"`
 	// Queued is why a live turn's job hasn't started: "busy", the runners
-	// are all in use, or "waiting", behind the account's own jobs.
+	// are all in use, "waiting", behind the account's own jobs, or
+	// "credits", waiting for the account's credits (credits.go). A job
+	// that ran and stopped for credits is queued again, its turn live.
 	Queued string `json:"queued,omitempty"`
 	// Enclave is where an ended turn's job ran: "pool" or "team", and the
 	// release the coordinator verified its runner runs. Absent for a turn

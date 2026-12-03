@@ -153,7 +153,7 @@ func Restore(ctx context.Context, o RestoreOptions) (RestoreResult, error) {
 		}
 	}
 	for _, j := range st.Jobs {
-		if j.State == JobQueued || j.State == JobRunning {
+		if j.unfinished() {
 			j.State, j.Spec, j.Error, j.Ended = JobFailed, nil, restoredJobError, now
 			res.StoppedJobs++
 		}

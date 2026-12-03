@@ -68,6 +68,8 @@ func (c *Coordinator) AccountHandler(caller Caller) http.Handler {
 	if caller.Account == "" || caller.Device == "" {
 		panic("coordinator: AccountHandler for no account or device")
 	}
+	// The account's app connecting is when credits it bought may be back.
+	c.creditsCalledIn(c.callerAccounts(caller)...)
 	a := &api{c: c, account: caller.Account, caller: &caller}
 	mux := http.NewServeMux()
 	a.accountRoutes(mux)
