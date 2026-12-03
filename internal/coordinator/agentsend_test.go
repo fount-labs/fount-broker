@@ -264,10 +264,10 @@ func TestAnUnscopedJobsReplyIsHeld(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if why := holdReason(tr, th, s, mailJobIDOf(t, th), []string{"dana@example.com"}); why != "" {
+		if why := holdReason(tr, s, mailJobIDOf(t, th), []string{"dana@example.com"}); why != "" {
 			t.Errorf("the scoped job's reply: %q", why)
 		}
-		if why := holdReason(tr, th, s, "j_whole_worker", []string{"dana@example.com"}); why != heldUnscoped {
+		if why := holdReason(tr, s, "j_whole_worker", []string{"dana@example.com"}); why != heldUnscoped {
 			t.Errorf("an unscoped job's reply: %q", why)
 		}
 		return nil
@@ -286,41 +286,6 @@ func mustSendBytes(t *testing.T, r *sendRig, d *draftEntry) []byte {
 		t.Fatal(err)
 	}
 	return raw
-}
-
-// A turn someone asked for in Fount waits for them to approve its reply,
-// even without sign-off: the person who asked is in Fount.
-func TestANoteInFountIsReviewedThere(t *testing.T) {
-	r := newAgentSendRig(t)
-	th, first := r.replied("Q3 close")
-	if !first.ByAgent {
-		t.Fatalf("first reply %+v", first)
-	}
-	th, _ = r.c.thread(anyDevice, r.w.ID, th.ID)
-	res := threadOp(t, r.c, r.w, th.ID, "op_note", th.Revision, "sendNote", noteArgs{Text: "Add the totals"})
-	if !res.OK {
-		t.Fatalf("sendNote: %+v", res)
-	}
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		th, _ = r.c.thread(anyDevice, r.w.ID, th.ID)
-		var drafts []*draftEntry
-		for _, e := range th.Entries {
-			if e.Kind == entryDraft {
-				drafts = append(drafts, e.Draft)
-			}
-		}
-		if len(drafts) == 2 {
-			if d := drafts[1]; d.ByAgent || d.State != draftPending || d.Held != heldFromApp {
-				t.Fatalf("the note's reply %+v", d)
-			}
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("drafts %d", len(drafts))
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
 }
 
 // What a scoped job writes into another thread's session isn't kept: that

@@ -225,8 +225,9 @@ func (th *threadRecord) replyTo(d *draftEntry, domain string) {
 }
 
 // afterFollow is what the coordinator does once a thread is up to its jobs:
-// keep its reply mode, make a draft of each turn that ended with an answer,
-// and tell the owner of a failed job. It changes th at one new revision, or
+// keep its reply mode, make a draft of each turn a requester's email asked for
+// that ended with an answer, and tell the owner of a failed job. A turn asked
+// for in Fount drafts nothing: draftReply makes its email on request. It changes th at one new revision, or
 // not at all.
 func (c *Coordinator) afterFollow(t *Tree, th *threadRecord, now time.Time) (bool, error) {
 	if len(th.Participants) == 0 && !slices.ContainsFunc(th.Jobs, func(j threadJob) bool { return j.State == JobFailed }) {
@@ -250,7 +251,7 @@ func (c *Coordinator) afterFollow(t *Tree, th *threadRecord, now time.Time) (boo
 	rev, changed := th.Revision+1, false
 	for i := 0; i < len(th.Entries); i++ {
 		e := th.Entries[i]
-		if e.Kind != entryTurn || e.State != turnDone || strings.TrimSpace(e.Text) == "" || th.draftFor(e.JobID) != nil || th.asked(e.JobID) {
+		if !th.answered(e) || th.requesterOf(e.JobID) == "" || th.draftFor(e.JobID) != nil {
 			continue
 		}
 		made, err := c.makeDraft(t, th, mb, rs, s, e, rev, now)
@@ -290,29 +291,61 @@ func (th *threadRecord) asked(jobID string) bool {
 	})
 }
 
-// makeDraft makes the draft of a turn's answer, and its notice.
-func (c *Coordinator) makeDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *replySettings, s *MailSettings, turn threadEntry, rev uint64, now time.Time) (bool, error) {
+// answered says e is a turn that ended with an answer: not on a question,
+// and not one whose answer couldn't be made a draft.
+func (th *threadRecord) answered(e threadEntry) bool {
+	return e.Kind == entryTurn && e.State == turnDone && strings.TrimSpace(e.Text) != "" && !th.asked(e.JobID)
+}
+
+// replyRecipients is who a reply on th goes to: its participants who are
+// still requesters.
+func (th *threadRecord) replyRecipients(s *MailSettings) []string {
 	var to []string
 	for _, p := range th.Participants {
 		if s.requester(p) != nil {
 			to = append(to, strings.ToLower(p))
 		}
 	}
+	return to
+}
+
+// makeDraft makes the draft of a turn's answer, and its notice.
+func (c *Coordinator) makeDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *replySettings, s *MailSettings, turn threadEntry, rev uint64, now time.Time) (bool, error) {
+	to := th.replyRecipients(s)
 	if len(to) == 0 {
 		return false, nil
 	}
+	id, d, err := c.resultDraft(t, th, mb, rs, turn, to, holdReason(t, s, turn.JobID, to), rev, now)
+	if isRefusal(err) || errors.Is(err, ErrInvalid) {
+		// No email can be made of it: the turn's answer stays on the
+		// thread, and the thread says why there's no draft.
+		return true, th.event(rev, now, "draft_failed", map[string]string{"jobId": turn.JobID})
+	}
+	if err != nil {
+		return false, err
+	}
+	if d.ByAgent {
+		return true, c.agentSend(t, th, th.entry(id), rev, now)
+	}
+	return true, c.draftNotice(t, th, mb, rs, id, d, now)
+}
+
+// resultDraft puts the draft of a turn's answer to to on th at rev, with its
+// job's outbox files and its bytes, held for held or, with none, the agent's
+// to send. Files that can't go with it stay in the job's outbox, unattached.
+// When no email can be made of it, it takes the entry off th again and
+// returns the build's error.
+func (c *Coordinator) resultDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *replySettings, turn threadEntry, to []string, held string, rev uint64, now time.Time) (string, *draftEntry, error) {
 	d := &draftEntry{
 		Content: draftContentResult, DraftRev: 1, State: draftPending, To: to, Subject: replySubject(th.Subject),
-		AgentText: strings.TrimSpace(turn.Text), Text: strings.TrimSpace(turn.Text),
+		AgentText: strings.TrimSpace(turn.Text), Text: strings.TrimSpace(turn.Text), Held: held, ByAgent: held == "",
 	}
 	th.replyTo(d, domainOf(mb.Address))
-	d.Held = holdReason(t, th, s, turn.JobID, d.To)
-	d.ByAgent = d.Held == ""
 	d.Files = slices.Clone(turn.Outputs)
 	if len(d.Files) > 0 {
 		sources := map[string]outboxSource{}
 		if _, err := readJSON(t, outboxSourcesPath(turn.JobID), &sources); err != nil {
-			return false, err
+			return "", nil, err
 		}
 		for _, p := range d.Files {
 			if src, ok := sources[p]; ok {
@@ -325,28 +358,22 @@ func (c *Coordinator) makeDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *repl
 	}
 	id, err := th.push(rev, now, threadEntry{Kind: entryDraft, JobID: turn.JobID, Draft: d})
 	if err != nil {
-		return false, err
+		return "", nil, err
 	}
 	err = c.buildDraft(t, th, mb, rs, id, d, 1, now)
 	if isRefusal(err) && len(d.Files) > 0 {
-		// Files that can't go with it stay in the job's outbox, unattached.
 		d.Files, d.Sources = nil, nil
 		err = c.buildDraft(t, th, mb, rs, id, d, 1, now)
 	}
 	if isRefusal(err) || errors.Is(err, ErrInvalid) {
-		// No email can be made of it: the turn's answer stays on the
-		// thread, and the thread says why there's no draft.
 		th.Entries, th.Seq = th.Entries[:len(th.Entries)-1], th.Seq-1
-		return true, th.event(rev, now, "draft_failed", map[string]string{"jobId": turn.JobID})
+		return "", nil, err
 	}
 	if err != nil {
-		return false, err
+		return "", nil, err
 	}
 	th.supersede(t, id)
-	if d.ByAgent {
-		return true, c.agentSend(t, th, th.entry(id), rev, now)
-	}
-	return true, c.draftNotice(t, th, mb, rs, id, d, now)
+	return id, d, nil
 }
 
 // Why a reply waits for a reviewer in Fount (permissions.md §5, "When a reply
@@ -355,8 +382,8 @@ const (
 	// heldUnscoped: the job was given more than its thread and the
 	// worker's Files, as a job that started before the setting was.
 	heldUnscoped = "unscoped"
-	// heldFromApp: the turn was asked for in Fount, so whoever asked
-	// reviews it there.
+	// heldFromApp: the turn was asked for in Fount and its reply drafted
+	// there on request (draftReply), so whoever asked reviews it there.
 	heldFromApp = "from_app"
 	heldPaused  = "paused"
 	// heldRecipient: a recipient isn't a requester whose mail runs by
@@ -364,13 +391,12 @@ const (
 	heldRecipient = "recipient"
 )
 
-// holdReason is why jobID's reply to to waits for a reviewer, or "".
-func holdReason(t *Tree, th *threadRecord, s *MailSettings, jobID string, to []string) string {
+// holdReason is why the reply to to of jobID, a job a requester's email
+// asked for, waits for a reviewer, or "".
+func holdReason(t *Tree, s *MailSettings, jobID string, to []string) string {
 	switch {
 	case !ranScoped(t, jobID):
 		return heldUnscoped
-	case th.requesterOf(jobID) == "":
-		return heldFromApp
 	case s.Paused:
 		return heldPaused
 	case s.RoutingUnsent:

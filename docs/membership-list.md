@@ -377,7 +377,7 @@ The table is one map in code, `opRoles`, keyed by route pattern or operation kin
 | `GET /workers`, `GET /workers/{id}`, files, threads, `GET /workers/{id}/mail`, `GET /jobs/{id}`, `GET /teams/{team}/log` | reviewer |
 | `POST /workers/{id}/threads/{tid}/ops`, `POST /workers/{id}/ops` (each kind is checked again below) | reviewer |
 | `startThread`, `sendNote`, `cancelJob`, `acceptProposal`, `discardProposal` | reviewer |
-| `approveDraft`, `discardDraft`, `sendAgain`, `keepFileAsCopy`, `redoOnLatest` | reviewer |
+| `approveDraft`, `discardDraft`, `sendAgain`, `draftReply`, `keepFileAsCopy`, `redoOnLatest` | reviewer |
 | `answerQuestion`, `dismissQuestion`, `forwardQuestion`, `runHeldMail`, `markRead` | reviewer |
 | `POST /teams/{team}/log` (a list) | admin, checked by the list's signer rule |
 | `addRequester`, `removeRequester`, `setReplyMode`, `setAutoRun`, `setAcknowledge`, `setPaused`, `routingSaved` | admin |

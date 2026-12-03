@@ -55,6 +55,9 @@ func newDraftFileRig(t *testing.T, mode string) *draftFileRig {
 		}
 		th.Participants = []string{"dana@example.com"}
 		th.Jobs = []threadJob{{ID: "j_done", State: JobFinished, Rev: 1}}
+		if err := askedByMail(th, "j_done", "dana@example.com", now); err != nil {
+			return err
+		}
 		if _, err := th.push(1, now, threadEntry{Kind: entryTurn, JobID: "j_done", State: turnDone, Text: "Done.", Outputs: []string{r.report, r.data}}); err != nil {
 			return err
 		}
@@ -77,6 +80,15 @@ func newDraftFileRig(t *testing.T, mode string) *draftFileRig {
 		t.Fatalf("no draft: %v", view)
 	}
 	return r
+}
+
+// askedByMail puts on th the requester's email that queued jobID, so its
+// turn's answer is drafted as a reply when it ends.
+func askedByMail(th *threadRecord, jobID, sender string, now time.Time) error {
+	_, err := th.push(1, now, threadEntry{Kind: entryMail, Mail: &mailEntry{
+		EdgeID: "e_" + jobID, ReceivedAt: now.UnixMilli(), Sender: sender, Verdict: "request", Folder: "01 request", Intake: "queued", JobID: jobID,
+	}})
+	return err
 }
 
 func (r *draftFileRig) base() string { return "/v1/workers/" + r.f.w1.ID + "/threads/" + r.threadID }

@@ -512,6 +512,9 @@ func TestAReviewerApprovesAndANonMemberCant(t *testing.T) {
 		}
 		th.Participants = []string{"dana@example.com"}
 		th.Jobs = []threadJob{{ID: "j_done", State: JobFinished, Rev: 1}}
+		if err := askedByMail(th, "j_done", "dana@example.com", now); err != nil {
+			return err
+		}
 		if _, err := th.push(1, now, threadEntry{Kind: entryTurn, JobID: "j_done", State: turnDone, Text: "Done."}); err != nil {
 			return err
 		}
