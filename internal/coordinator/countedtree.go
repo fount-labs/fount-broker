@@ -308,7 +308,7 @@ func (t *Tree) noteTakenAway(path string, data []byte) error {
 		if err := json.Unmarshal(data, &now); err != nil {
 			return err
 		}
-		if was.AutoRun && !now.AutoRun || !was.Paused && now.Paused || droppedRequester(was.Requesters, now.Requesters) {
+		if !was.Paused && now.Paused || droppedRequester(was.Requesters, now.Requesters) {
 			t.countChange()
 		}
 	case replySettingsPath:

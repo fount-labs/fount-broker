@@ -34,9 +34,7 @@ const (
 	workerOps = prefixRecord + "ops.json"
 
 	threadSchema = 1
-	// maxThreadJobs is Desktop's default limits.jobsPerThread.
-	maxThreadJobs = 20
-	previewChars  = 160
+	previewChars = 160
 )
 
 // ErrNoThread is a thread the worker doesn't have.

@@ -69,11 +69,11 @@ func (c *Coordinator) askQuestions(t *Tree, th *threadRecord, mb *Mailbox, rs *r
 }
 
 // answersByMail says to's reply on th would answer a question there now: the
-// worker is on full, running mail by itself and not paused, and to is a
+// worker is on full and not paused, and to is a
 // requester on th paired to run by itself with the domain that signs their
 // mail.
 func answersByMail(th *threadRecord, rs *replySettings, s *MailSettings, to string) bool {
-	if to == "" || rs.Mode != modeFull || !s.AutoRun || s.Paused || !th.hasParticipant(to) {
+	if to == "" || rs.Mode != modeFull || s.Paused || !th.hasParticipant(to) {
 		return false
 	}
 	req := s.requester(to)

@@ -81,7 +81,6 @@ const (
 	CodeTextTooLong     OpCode = "TEXT_TOO_LONG"
 	CodeOpIDReused      OpCode = "OP_ID_REUSED"
 	CodeNoModel         OpCode = "NO_MODEL"
-	CodeThreadCap       OpCode = "THREAD_CAP"
 	CodeJobFinished     OpCode = "JOB_FINISHED"
 	CodeFilesChanged    OpCode = "FILES_CHANGED"
 	CodeProposalDecided OpCode = "PROPOSAL_DECIDED"
@@ -94,7 +93,6 @@ var opMessages = map[OpCode]string{
 	CodeTextTooLong:     "That's too long to send. Attach it as a file instead.",
 	CodeOpIDReused:      "Fount sent this action twice with different content. Try again.",
 	CodeNoModel:         "Choose a model for this email agent's jobs first.",
-	CodeThreadCap:       fmt.Sprintf("This thread has reached its limit of %d jobs.", maxThreadJobs),
 	CodeJobFinished:     "That job already finished.",
 	CodeFilesChanged:    "This file changed since the agent's change was made. Discard the change, or ask for it again.",
 	CodeProposalDecided: "This change was already accepted or discarded.",
@@ -119,9 +117,7 @@ var unsupportedThreadOps = map[string]string{
 	"redoOnLatest":   "drafts from a job's final answer",
 }
 
-var unsupportedWorkerOps = map[string]string{
-	"removeRequester": "the worker's requesters, moved in with worker.json",
-}
+var unsupportedWorkerOps = map[string]string{}
 
 // noteArgs are sendNote's and startThread's. files is accepted and, as on
 // Desktop, unused.
@@ -316,9 +312,6 @@ const replacedNote = "The user wrote you a note while you were working, so that 
 func (c *Coordinator) noteJob(th *threadRecord, text string, replacing bool) (string, JobSpec, error) {
 	if len(c.cfg.JobConfig) == 0 {
 		return "", JobSpec{}, refusal{code: CodeNoModel}
-	}
-	if len(th.Jobs) >= maxThreadJobs {
-		return "", JobSpec{}, refusal{code: CodeThreadCap}
 	}
 	instruction := text
 	if replacing {

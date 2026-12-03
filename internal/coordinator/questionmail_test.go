@@ -179,6 +179,9 @@ func TestAQuestionIsEmailedOnlyWhenAReplyWouldAnswerIt(t *testing.T) {
 	if !answersByMail(th, &replySettings{Mode: modeFull}, settings(nil), dana) {
 		t.Fatal("full without sign-off isn't emailed")
 	}
+	if !answersByMail(th, full, settings(func(s *MailSettings) { s.AutoRun = false }), dana) {
+		t.Fatal("automatic runs off, which gates nothing, stopped the email")
+	}
 	for why, c := range map[string]struct {
 		th *threadRecord
 		rs *replySettings
@@ -187,7 +190,6 @@ func TestAQuestionIsEmailedOnlyWhenAReplyWouldAnswerIt(t *testing.T) {
 	}{
 		"notify":                {th, &replySettings{Mode: modeNotify}, settings(nil), dana},
 		"paused":                {th, full, settings(func(s *MailSettings) { s.Paused = true }), dana},
-		"automatic runs off":    {th, full, settings(func(s *MailSettings) { s.AutoRun = false }), dana},
 		"work started in Fount": {th, full, settings(nil), ""},
 		"not a requester":       {th, full, settings(func(s *MailSettings) { s.Requesters = nil }), dana},
 		"each job confirmed":    {th, full, settings(func(s *MailSettings) { s.Requesters[0].AutoRun = false }), dana},

@@ -90,11 +90,19 @@ func TestAChangeThatTakesAwayIsCountedBeforeItIsAcknowledged(t *testing.T) {
 	if got := r.v.count().Count; got != paused.Count {
 		t.Fatalf("unpausing moved the vault to %d", got)
 	}
+	// Nor is automatic runs off, which gates nothing (decision 11).
 	if res := r.workerOp(w.ID, "op_auto_off", "setAutoRun", switchArgs{On: false, BaseRevision: 1}); !res.OK {
 		t.Fatalf("setAutoRun off: %+v", res)
 	}
+	if got := r.v.count().Count; got != paused.Count {
+		t.Fatalf("turning automatic runs off moved the vault to %d", got)
+	}
+	// Removing a requester takes away, so it is.
+	if res := r.workerOp(w.ID, "op_remove", "removeRequester", requesterArgs{Address: "dana@example.com", BaseRevision: r.settings(w.ID).RequestersRev}); !res.OK {
+		t.Fatalf("removeRequester: %+v", res)
+	}
 	if got := r.v.count().Count; got != paused.Count+1 {
-		t.Fatalf("turning automatic runs off left the vault at %d", got)
+		t.Fatalf("removing a requester left the vault at %d", got)
 	}
 
 	if err := r.replay(snap); !errors.Is(err, ErrVolumeRolledBack) {

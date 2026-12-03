@@ -16,7 +16,7 @@ func TestMailSettingsOpsNameTheirRevision(t *testing.T) {
 	r := newMailRig(t, MailConfig{})
 	w, _ := r.worker()
 	s := r.settings(w.ID)
-	if s.AutoRunRev != 1 || s.RequestersRev != 1 || s.AcknowledgeRev != 0 || s.AutoRunSince.IsZero() {
+	if s.AutoRunRev != 1 || s.RequestersRev != 1 || s.AcknowledgeRev != 0 {
 		t.Fatalf("%+v", s)
 	}
 	// Two reviewers, both having seen the same settings.
@@ -63,6 +63,39 @@ func TestMailSettingsOpsNameTheirRevision(t *testing.T) {
 	}
 }
 
+// Removing a requester names the list's revision, moves it on and owes the
+// edge the shorter list. Their next mail is a stranger's, held unread.
+func TestRemoveRequester(t *testing.T) {
+	r := genRig(t, MailConfig{})
+	w, mb := r.worker()
+	r.pass()
+	rev := r.settings(w.ID).RequestersRev
+	if r.settings(w.ID).requester("dana@example.com") == nil {
+		t.Fatal("the rig's worker has no dana")
+	}
+	if res := r.workerOp(w.ID, "op_stale", "removeRequester", requesterArgs{Address: "dana@example.com", BaseRevision: rev + 1}); res.OK || res.Code != CodeWorkerChanged {
+		t.Fatalf("a stale base: %+v", res)
+	}
+	if res := r.workerOp(w.ID, "op_rm", "removeRequester", requesterArgs{Address: " Dana@Example.com ", BaseRevision: rev}); !res.OK || res.Revision != rev+1 {
+		t.Fatalf("removeRequester: %+v", res)
+	}
+	s := r.settings(w.ID)
+	if s.requester("dana@example.com") != nil || s.RequestersRev != rev+1 || !s.RoutingUnsent {
+		t.Fatalf("%+v", s)
+	}
+	if res := r.workerOp(w.ID, "op_again", "removeRequester", requesterArgs{Address: "dana@example.com", BaseRevision: rev + 1}); res.OK || res.Code != CodeNotRequester {
+		t.Fatalf("removing them again: %+v", res)
+	}
+	id := r.edge.deliver(mb, email{from: "dana@example.com", to: testWorkerAddr, subject: "Q4"})
+	r.pass()
+	if a := r.ledger(w.ID).Acted[id]; a.Outcome == outcomeJob {
+		t.Fatalf("a removed requester's mail ran: %+v", a)
+	}
+	if e := r.edge.coord.Mailbox(mb.MailboxID); len(e.Owners) != 0 || r.settings(w.ID).RoutingUnsent {
+		t.Fatalf("the edge holds %v", e.Owners)
+	}
+}
+
 // Every mail operation is role-checked against the worker's team log: the
 // requester list, automatic runs and the acknowledgement are an admin's; running held mail is any reviewer's who reaches the worker.
 func TestMailOpsCheckTheRole(t *testing.T) {
@@ -83,6 +116,7 @@ func TestMailOpsCheckTheRole(t *testing.T) {
 		{"setAutoRun", switchArgs{On: true}},
 		{"setAcknowledge", switchArgs{On: true}},
 		{"addRequester", requesterArgs{Address: "lee@client.example"}},
+		{"removeRequester", requesterArgs{Address: "kim@client.example"}},
 		{"routingSaved", routingSavedArgs{}},
 	} {
 		if code, out := do(t, reviewer, "POST", base+"/ops", op("op_r_"+tc.kind, tc.kind, tc.args)); code != 403 {

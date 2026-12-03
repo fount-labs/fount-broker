@@ -855,7 +855,7 @@ func (c *Coordinator) place(t *Tree, workerID string, mb *Mailbox, s *MailSettin
 	var spec *JobSpec
 	switch verdict {
 	case string(decide.Request), verdictThreadReply:
-		why := c.whyNotRun(s, l, th, sender, msg, paused, now)
+		why := c.whyNotRun(s, paused)
 		if why == "" && in.unread != nil {
 			why = "Fount couldn't read this email"
 		}
@@ -984,29 +984,20 @@ func moveHeldFolder(t *Tree, th *threadRecord, folder string) error {
 }
 
 // whyNotRun is why a requester's request doesn't run by itself, or empty when
-// it does: autorun.rs plan's reasons, in its order.
-func (c *Coordinator) whyNotRun(s *MailSettings, l *mailLedger, th *threadRecord, sender string, msg *mail.Message, paused pause, now time.Time) string {
+// it does. A requester's signed mail always runs: credits are the only limit,
+// with no worker switch and no job caps (permissions.md decision 11).
+func (c *Coordinator) whyNotRun(s *MailSettings, paused pause) string {
 	switch {
 	case paused == pauseLapsed:
 		return "the account's payment lapsed"
 	case paused == pauseRestored:
 		return restoredReason
-	case !s.AutoRun:
-		return "automatic runs are off"
-	case time.UnixMilli(msg.ReceivedAt).Before(s.AutoRunSince):
-		return "it arrived before automatic runs were turned on"
 	case paused == pausePaused || s.Paused:
 		return "the email agent is paused"
 	case paused == pauseUnknown:
 		return "Fount couldn't tell whether the email agent is paused"
 	case len(c.cfg.JobConfig) == 0:
 		return "no model is set for this email agent's jobs"
-	case len(th.Jobs) >= maxThreadJobs:
-		return fmt.Sprintf("this thread reached its limit of %d jobs", maxThreadJobs)
-	case l.jobsSince(now.Add(-24*time.Hour), "") >= s.jobsPerDay():
-		return fmt.Sprintf("the email agent's limit of %d jobs a day was reached", s.jobsPerDay())
-	case l.jobsSince(now.Add(-time.Hour), sender) >= maxJobsPerSenderPerHour:
-		return fmt.Sprintf("%s started %d jobs in the last hour", sender, maxJobsPerSenderPerHour)
 	}
 	return ""
 }

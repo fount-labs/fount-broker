@@ -178,11 +178,11 @@ type Requester struct {
 type MailSettings struct {
 	Requesters    []Requester `json:"requesters"`
 	RequestersRev uint64      `json:"requestersRevision"`
-	// AutoRun is the worker's switch: a requester's request runs by itself
-	// only while it is on, and only for mail that arrived after AutoRunSince.
-	AutoRun      bool      `json:"autoRun"`
-	AutoRunSince time.Time `json:"autoRunSince,omitzero"`
-	AutoRunRev   uint64    `json:"autoRunRevision"`
+	// AutoRun was the worker's switch for running requesters' mail. It is
+	// kept for old Desktops, which set and show it, and gates nothing: a
+	// requester's mail always runs (permissions.md decision 11).
+	AutoRun    bool   `json:"autoRun"`
+	AutoRunRev uint64 `json:"autoRunRevision"`
 	// Acknowledge sends a requester the fixed acknowledgement when their
 	// request starts a turn (decision 8). Off by default.
 	Acknowledge    bool   `json:"acknowledge"`
@@ -207,17 +207,9 @@ type MailSettings struct {
 	Paused      bool   `json:"paused"`
 	PausedRev   uint64 `json:"pausedRevision"`
 	PauseUnsent bool   `json:"pauseUnsent,omitempty"`
-	// JobsPerDay caps the jobs mail starts by itself: Desktop's
-	// limits.jobsPerDay. 0 is the default.
-	JobsPerDay int `json:"jobsPerDay,omitempty"`
 }
 
-const (
-	defaultJobsPerDay = 50
-	// maxJobsPerSenderPerHour is Desktop's MAX_JOBS_PER_SENDER_PER_HOUR.
-	maxJobsPerSenderPerHour = 10
-	maxRequesters           = 256
-)
+const maxRequesters = 256
 
 func (s *MailSettings) requester(address string) *Requester {
 	for i := range s.Requesters {
@@ -234,18 +226,25 @@ func (s *MailSettings) mailable(address string) bool {
 	return s.requester(address) != nil || slices.ContainsFunc(s.NoticeOwners, func(a string) bool { return strings.EqualFold(a, address) })
 }
 
-func (s *MailSettings) jobsPerDay() int {
-	if s.JobsPerDay > 0 {
-		return s.JobsPerDay
-	}
-	return defaultJobsPerDay
-}
-
 // addRequester adds r and moves the list's revision on.
 func (s *MailSettings) addRequester(r Requester) {
 	s.Requesters = append(s.Requesters, r)
 	s.RequestersRev++
 	s.RoutingUnsent = true
+}
+
+// removeRequester drops address and moves the list's revision on, so the
+// edge is sent the list without them and stops mailing them. Their next
+// mail is a stranger's. It says whether they were a requester.
+func (s *MailSettings) removeRequester(address string) bool {
+	i := slices.IndexFunc(s.Requesters, func(r Requester) bool { return strings.EqualFold(r.Address, address) })
+	if i < 0 {
+		return false
+	}
+	s.Requesters = slices.Delete(s.Requesters, i, i+1)
+	s.RequestersRev++
+	s.RoutingUnsent = true
+	return true
 }
 
 // typedRequester is a requester someone typed in: nothing is emailed to them,

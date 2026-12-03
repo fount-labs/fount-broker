@@ -66,7 +66,8 @@ type MailSetup struct {
 	// Reply is setReplyMode's args, without a base revision: chosen when
 	// the worker is made, with nothing preselected (decision 7).
 	Reply SetupReply `json:"reply"`
-	// AutoRun turns the worker's automatic runs on from now.
+	// AutoRun is from old Desktops and ignored: a requester's mail always
+	// runs (permissions.md decision 11).
 	AutoRun bool `json:"autoRun"`
 	// Acknowledge sends the fixed acknowledgement (decision 8).
 	Acknowledge bool `json:"acknowledge"`
@@ -316,7 +317,7 @@ func writeMailSetup(t *Tree, s *MailSetup, device string, now time.Time) error {
 	ms.RoutingUnsent = s.RoutingVersion == 0 && len(ms.Requesters) > 0
 	ms.RoutingVersion = max(ms.RoutingVersion, s.RoutingVersion)
 	if s.AutoRun != ms.AutoRun {
-		ms.AutoRun, ms.AutoRunSince = s.AutoRun, now
+		ms.AutoRun = s.AutoRun
 		ms.AutoRunRev++
 	}
 	if s.Acknowledge != ms.Acknowledge {

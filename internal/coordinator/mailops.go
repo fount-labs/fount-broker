@@ -16,7 +16,8 @@ import (
 // WORKER_CHANGED and changes nothing, so of two reviewers the first wins.
 //
 //	addRequester    {address, baseRevision}       the requester list's
-//	setAutoRun      {on, baseRevision}            automatic runs'
+//	removeRequester {address, baseRevision}       the requester list's
+//	setAutoRun      {on, baseRevision}            stored for old Desktops; gates nothing (permissions.md decision 11)
 //	setAcknowledge  {on, baseRevision}            the acknowledgement's (decision 8)
 //	setPaused       {on, baseRevision}            the worker's pause; the mail loop tells the edge (mailpush.go)
 //	routingSaved    {requestersRevision}          a device wrote that list to the edge
@@ -28,6 +29,7 @@ import (
 const (
 	CodeAlreadyRun          OpCode = "ALREADY_RUN"
 	CodeAlreadyRequester    OpCode = "ALREADY_REQUESTER"
+	CodeNotRequester        OpCode = "NOT_REQUESTER"
 	CodeFountboxAddress     OpCode = "FOUNTBOX_ADDRESS"
 	CodeRecipientNotAllowed OpCode = "RECIPIENT_NOT_ALLOWED"
 	CodeWorkerChanged       OpCode = "WORKER_CHANGED"
@@ -38,6 +40,7 @@ func init() {
 	maps.Copy(opMessages, map[OpCode]string{
 		CodeAlreadyRun:          "This email is already being worked on.",
 		CodeAlreadyRequester:    "This address can already send this email agent work.",
+		CodeNotRequester:        "This address already can't send this email agent work.",
 		CodeFountboxAddress:     "An email agent can't send work to another email agent.",
 		CodeRecipientNotAllowed: "That address can't send this email agent work.",
 		CodeWorkerChanged:       "This email agent's settings changed since you looked. Look again, then try.",
@@ -108,8 +111,6 @@ func (c *Coordinator) runHeldMail(t *Tree, th *threadRecord, a heldMailArgs, rev
 	switch {
 	case len(c.cfg.JobConfig) == 0:
 		return effects{}, refusal{code: CodeNoModel}
-	case len(th.Jobs) >= maxThreadJobs:
-		return effects{}, refusal{code: CodeThreadCap}
 	}
 	m := e.Mail
 	if instruction == "" {
@@ -197,6 +198,10 @@ type requesterArgs struct {
 	BaseRevision uint64 `json:"baseRevision"`
 }
 
+// removeRequesterArgs are removeRequester's: requesterArgs, as their own type
+// so the two operations stay apart.
+type removeRequesterArgs requesterArgs
+
 type switchArgs struct {
 	On           bool   `json:"on"`
 	BaseRevision uint64 `json:"baseRevision"`
@@ -207,11 +212,12 @@ type routingSavedArgs struct {
 }
 
 var mailWorkerOps = map[string]func() any{
-	"addRequester":   func() any { return &requesterArgs{} },
-	"setAutoRun":     func() any { return &switchArgs{} },
-	"setAcknowledge": func() any { return &switchArgs{} },
-	"setPaused":      func() any { return &switchArgs{} },
-	"routingSaved":   func() any { return &routingSavedArgs{} },
+	"addRequester":    func() any { return &requesterArgs{} },
+	"removeRequester": func() any { return &removeRequesterArgs{} },
+	"setAutoRun":      func() any { return &switchArgs{} },
+	"setAcknowledge":  func() any { return &switchArgs{} },
+	"setPaused":       func() any { return &switchArgs{} },
+	"routingSaved":    func() any { return &routingSavedArgs{} },
 }
 
 func isMailWorkerOp(kind string) bool {
@@ -302,13 +308,25 @@ func (c *Coordinator) applyMailSettingsOp(mb *Mailbox, s *MailSettings, args any
 		}
 		s.addRequester(typedRequester(address, now))
 		return s.RequestersRev, nil
+	case *removeRequesterArgs:
+		if err := stale(a.BaseRevision, s.RequestersRev); err != nil {
+			return s.RequestersRev, err
+		}
+		address := strings.ToLower(strings.TrimSpace(a.Address))
+		if !s.removeRequester(address) {
+			return s.RequestersRev, refusal{code: CodeNotRequester, detail: map[string]string{"address": address}}
+		}
+		return s.RequestersRev, nil
 	case *switchArgs:
-		on, since, rev := &s.AutoRun, &s.AutoRunSince, &s.AutoRunRev
+		// setAutoRun is stored and shown, for old Desktops that still send
+		// it, but gates nothing: a requester's mail always runs.
+		rev := &s.AutoRunRev
+		on := &s.AutoRun
 		switch kind {
 		case "setAcknowledge":
-			on, since, rev = &s.Acknowledge, nil, &s.AcknowledgeRev
+			on, rev = &s.Acknowledge, &s.AcknowledgeRev
 		case "setPaused":
-			on, since, rev = &s.Paused, nil, &s.PausedRev
+			on, rev = &s.Paused, &s.PausedRev
 		}
 		if err := stale(a.BaseRevision, *rev); err != nil {
 			return *rev, err
@@ -318,11 +336,6 @@ func (c *Coordinator) applyMailSettingsOp(mb *Mailbox, s *MailSettings, args any
 			*rev++
 			if kind == "setPaused" {
 				s.PauseUnsent = true
-			}
-			// Mail that arrived before automatic runs were on never runs
-			// by itself (autorun.rs JobSettings.since).
-			if since != nil && a.On {
-				*since = now
 			}
 		}
 		return *rev, nil

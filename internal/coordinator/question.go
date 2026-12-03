@@ -280,9 +280,6 @@ func (c *Coordinator) resumeJob(th *threadRecord, q *threadEntry, payload json.R
 	if len(c.cfg.JobConfig) == 0 {
 		return "", JobSpec{}, refusal{code: CodeNoModel}
 	}
-	if len(th.Jobs) >= maxThreadJobs {
-		return "", JobSpec{}, refusal{code: CodeThreadCap}
-	}
 	if len(payload) > maxResumeAnswer {
 		return "", JobSpec{}, refusal{code: CodeTextTooLong}
 	}
