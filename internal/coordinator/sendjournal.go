@@ -73,6 +73,16 @@ const (
 	// notProvenDetail is a skipped notice's delivery detail.
 	notProvenDetail = "hasn't emailed yet"
 
+	// Why a try didn't settle a record, its Retry.
+	retryQueryFailed  = "query_failed"
+	retryQueryUnknown = "query_unknown"
+	retryInProgress   = "in_progress"
+	retryNoAnswer     = "post_no_answer"
+	retryConflict     = "post_conflict"
+	retryUnavailable  = "edge_unavailable"
+	retryEdgeError    = "edge_error"
+	retryDeferred     = "deferred"
+
 	// maxSendTries bounds the posts of one record whose recipients the
 	// recipient's server keeps deferring; after it they are deferred.
 	maxSendTries = 6
@@ -114,9 +124,12 @@ type sendRecord struct {
 	Error    *sendFailure `json:"error,omitempty"`
 	Tries    int          `json:"tries"`
 	NextAt   time.Time    `json:"nextAt,omitzero"`
-	Created  time.Time    `json:"createdAt"`
-	Updated  time.Time    `json:"updatedAt"`
-	SentAt   time.Time    `json:"sentAt,omitzero"`
+	// Retry is why the last try didn't settle it (a retry* constant), so a
+	// send that waits says what it waits on.
+	Retry   string    `json:"retry,omitempty"`
+	Created time.Time `json:"createdAt"`
+	Updated time.Time `json:"updatedAt"`
+	SentAt  time.Time `json:"sentAt,omitzero"`
 }
 
 // delivered is one recipient's outcome, Desktop's Delivered.
@@ -231,6 +244,16 @@ func (c *Coordinator) sendSoon(workerID string) {
 	}
 }
 
+// sendAfter has the mail loop pass over workerID once d has passed, when a
+// record's next try is due. Without it the try waited for whatever passed
+// over the mailbox next, up to a sweep. A restart drops the timer; the
+// first pass after one is a sweep, which drives every outbox.
+func (c *Coordinator) sendAfter(workerID string, d time.Duration) {
+	if c.mail != nil && c.mail.cfg.Send {
+		time.AfterFunc(d, func() { c.mail.kick(workerID) })
+	}
+}
+
 // saveSend writes r and keeps the outbox to the records sending.
 func (c *Coordinator) saveSend(t *Tree, r *sendRecord) error {
 	if err := writeJSON(t, sendPath(r.ID), r); err != nil {
@@ -266,6 +289,8 @@ type sendOutcome struct {
 	delivery []delivered
 	failure  *sendFailure
 	retry    time.Duration
+	// why is a retry's reason, a retry* constant.
+	why string
 	// posted says a post reached the edge, so the record counts a try.
 	posted bool
 }
@@ -325,6 +350,10 @@ func (c *Coordinator) runSends(ctx context.Context, workerID string) error {
 		out := c.attemptSend(ctx, sender, keys, workerID, d.rec, d.raw)
 		if err := c.recordOutcome(workerID, d.rec.ID, out); err != nil {
 			errs = append(errs, fmt.Errorf("send %s: %w", d.rec.ID, err))
+			continue
+		}
+		if out.state == "" {
+			c.sendAfter(workerID, out.retry)
 		}
 	}
 	return errors.Join(errs...)
@@ -339,7 +368,7 @@ func (c *Coordinator) attemptSend(ctx context.Context, sender MailSender, keys *
 	}
 	q, err := sender.QuerySent(ctx, keys, r.MessageID)
 	if err != nil {
-		return sendOutcome{retry: sendBackoff(r.Tries)}
+		return sendOutcome{retry: sendBackoff(r.Tries), why: retryQueryFailed}
 	}
 	switch q.State {
 	case sentDone:
@@ -350,14 +379,14 @@ func (c *Coordinator) attemptSend(ctx context.Context, sender MailSender, keys *
 	case sentInDoubt:
 		return maybeSent(r)
 	case sentInProgress:
-		return sendOutcome{retry: 30 * time.Second}
+		return sendOutcome{retry: 30 * time.Second, why: retryInProgress}
 	case sentRetryable:
 		if !strings.EqualFold(q.SHA256, r.Hash) {
 			return maybeSent(r)
 		}
 	case sentNone:
 	default:
-		return sendOutcome{retry: sendBackoff(r.Tries)}
+		return sendOutcome{retry: sendBackoff(r.Tries), why: retryQueryUnknown}
 	}
 	post := sender.Send
 	if r.Kind == sendKindInvite {
@@ -411,7 +440,7 @@ func settleResults(r *sendRecord, results []RecipientResult, posted bool) sendOu
 	case unknown > 0:
 		out.state, out.failure = sendMaybe, failure(CodeMaybeSent)
 	case deferred > 0 && tries < maxSendTries:
-		out.retry = sendBackoff(tries)
+		out.retry, out.why = sendBackoff(tries), retryDeferred
 	case sent == len(r.To):
 		out.state = sendSent
 	case sent > 0:
@@ -441,7 +470,7 @@ func refusedSend(err error, r *sendRecord) sendOutcome {
 	if se == nil {
 		// The post may or may not have reached the edge; the next try's
 		// query says which.
-		return sendOutcome{retry: sendBackoff(r.Tries), posted: true}
+		return sendOutcome{retry: sendBackoff(r.Tries), why: retryNoAnswer, posted: true}
 	}
 	final := func(code OpCode) sendOutcome {
 		out := sendOutcome{state: sendFailed, failure: failure(code)}
@@ -458,9 +487,9 @@ func refusedSend(err error, r *sendRecord) sendOutcome {
 		// A send of it in progress, or the ID taken by
 		// other bytes. The next try's query tells them apart: a hash that
 		// isn't ours is maybe_sent, and the ID is never posted again.
-		return sendOutcome{retry: sendBackoff(r.Tries), posted: true}
+		return sendOutcome{retry: sendBackoff(r.Tries), why: retryConflict, posted: true}
 	case 503:
-		return sendOutcome{retry: sendBackoff(r.Tries)}
+		return sendOutcome{retry: sendBackoff(r.Tries), why: retryUnavailable}
 	case 429:
 		// A worker's invites for the day, or its sending limit.
 		if se.Code == "invite_limit" {
@@ -496,7 +525,7 @@ func refusedSend(err error, r *sendRecord) sendOutcome {
 		return final(CodeBadMessage)
 	}
 	if se.Status >= 500 {
-		return sendOutcome{retry: sendBackoff(r.Tries), posted: true}
+		return sendOutcome{retry: sendBackoff(r.Tries), why: retryEdgeError, posted: true}
 	}
 	return final(CodeSendFailed)
 }
@@ -519,11 +548,20 @@ func (c *Coordinator) recordOutcome(workerID, id string, out sendOutcome) error 
 			r.Tries++
 		}
 		if out.state == "" {
-			r.NextAt = now.Add(out.retry)
+			changed := r.Retry != out.why
+			r.NextAt, r.Retry = now.Add(out.retry), out.why
 			if out.delivery != nil {
 				r.Delivery = out.delivery
 			}
-			return c.saveSend(t, r)
+			if err := c.saveSend(t, r); err != nil {
+				return err
+			}
+			// The thread shows why a reply waits, written again only when
+			// the reason changes.
+			if changed && r.Kind == sendKindReply {
+				return c.mirrorSend(t, r, now)
+			}
+			return nil
 		}
 		r.State, r.Delivery, r.Error, r.NextAt = out.state, out.delivery, out.failure, time.Time{}
 		if out.state == sendSent || out.state == sendPartly {
@@ -578,10 +616,17 @@ type sendView struct {
 	Code     OpCode      `json:"code,omitempty"`
 	Missing  []delivered `json:"missing,omitempty"`
 	Delivery []delivered `json:"delivery,omitempty"`
+	// Retry and Tries are a send still sending's last retry reason and its
+	// posts so far.
+	Retry string `json:"retry,omitempty"`
+	Tries int    `json:"tries,omitempty"`
 }
 
 func (r *sendRecord) view() *sendView {
 	v := &sendView{SentID: r.ID, State: r.State, Delivery: r.Delivery}
+	if r.State == sendSending {
+		v.Retry, v.Tries = r.Retry, r.Tries
+	}
 	if r.Error != nil {
 		v.Code, v.Message = r.Error.Code, r.Error.Message
 	}
