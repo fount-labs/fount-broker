@@ -70,6 +70,7 @@ var opRoles = map[string]Role{
 	"approveDraft":    RoleReviewer,
 	"discardDraft":    RoleReviewer,
 	"sendAgain":       RoleReviewer,
+	"draftReply":      RoleReviewer,
 	"keepFileAsCopy":  RoleReviewer,
 	"redoOnLatest":    RoleReviewer,
 	"answerQuestion":  RoleReviewer,

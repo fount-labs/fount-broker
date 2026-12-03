@@ -269,7 +269,7 @@ Both APIs serve the same worker routes, under `/v0` (dev and test) and `/v1`
 | `GET /workers/{id}/threads` | `{"threads":[ThreadSummary…]}`, newest first |
 | `GET /workers/{id}/threads/{tid}` | The thread's display form, a `ThreadView` |
 | `GET /workers/{id}/threads/{tid}?since=N` | A `ThreadChanges`: everything (`full`) when `N` is 0 or past the thread's revision, else the header if the thread moved and each entry changed after `N` |
-| `POST /workers/{id}/threads/{tid}/ops` | A thread operation: `sendNote`, `cancelJob`, `acceptProposal`, `discardProposal` |
+| `POST /workers/{id}/threads/{tid}/ops` | A thread operation: `sendNote`, `cancelJob`, `acceptProposal`, `discardProposal`, `draftReply` |
 | `POST /workers/{id}/ops` | A worker operation: `startThread` |
 
 A worker's threads are records in its tree, under its DEK
@@ -291,7 +291,10 @@ and drops what it leaves. A turn opens when its job runs and ends done or
 failed with it. `acceptProposal` and `discardProposal` (`{"jobId", "path"}`)
 decide one of a finished job's proposals: Accept makes it the worker's file if
 the file is still the version the job was given, else `FILES_CHANGED`; a second
-decision is `PROPOSAL_DECIDED`. The other operations Fount has answer 501 until
+decision is `PROPOSAL_DECIDED`. A turn asked for in Fount drafts no email; its
+view carries `canDraftReply: true` while `draftReply` (`{"jobId"}`) can make
+one, a reply held for approval in Fount (`JOB_RUNNING`, `NOT_FROM_APP`,
+`ALREADY_DRAFTED`, `NO_REQUESTERS` otherwise). The other operations Fount has answer 501 until
 Cloud has questions, drafts and mail.
 
 A job's workspace is the worker root with readable names (Fount's

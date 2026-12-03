@@ -24,7 +24,7 @@ import (
 //
 // Built: startThread (a worker operation), sendNote, cancelJob, and
 // acceptProposal and discardProposal, Cloud's own, markRead (threadread.go),
-// and the mail operations
+// draftReply (draftops.go), and the mail operations
 // (mailops.go): runHeldMail and addRequester on a thread, and the worker's
 // mail settings, and the questions (question.go). Every other
 // operation Desktop knows is ErrUnsupported, by name, so a client can tell

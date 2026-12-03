@@ -88,6 +88,9 @@ type threadRecord struct {
 	// before one setting per worker also hold replyMode and modeSet, which
 	// are no longer read.
 	reply *replySettings
+	// recipients is who a reply on it would go to (replyRecipients), for
+	// its turns' canDraftReply; withReply fills it in.
+	recipients []string
 }
 
 const (
@@ -571,6 +574,10 @@ type turnView struct {
 	// release the coordinator verified its runner runs. Absent for a turn
 	// that ended before the coordinator kept it.
 	Enclave *RunnerEnclave `json:"enclave,omitempty"`
+	// CanDraftReply says draftReply can make this turn's email: it ended
+	// with an answer, was asked for in Fount, has no reply draft, and the
+	// thread has a requester to reply to.
+	CanDraftReply bool `json:"canDraftReply,omitempty"`
 }
 
 type attachmentView struct {
@@ -626,11 +633,20 @@ func (th *threadRecord) header() ThreadHeader {
 	}
 }
 
-// withReply reads the worker's reply settings into th, for its header.
+// withReply reads the worker's reply settings into th, for its header, and
+// who a reply would go to, for its turns.
 func (th *threadRecord) withReply(t *Tree) error {
 	rs, err := loadReplySettings(t)
 	th.reply = rs
-	return err
+	if err != nil {
+		return err
+	}
+	s, err := loadMailSettings(t)
+	if err != nil {
+		return err
+	}
+	th.recipients = th.replyRecipients(s)
+	return nil
 }
 
 func (th *threadRecord) view() ThreadView {
@@ -668,7 +684,10 @@ func (th *threadRecord) display(since uint64) []DisplayEntry {
 			out = append(out, noteView{entryHead: head, Author: "You", Text: e.Text})
 		case entryTurn:
 			head.Kind = "agent-turn"
-			v := turnView{entryHead: head, JobID: e.JobID, Steps: e.Steps, Text: e.Text, Live: e.State == turnLive, Queued: e.Queued, Enclave: e.Enclave}
+			v := turnView{
+				entryHead: head, JobID: e.JobID, Steps: e.Steps, Text: e.Text, Live: e.State == turnLive, Queued: e.Queued, Enclave: e.Enclave,
+				CanDraftReply: len(th.recipients) > 0 && th.draftable(e) == nil,
+			}
 			if v.Steps == nil {
 				v.Steps = []workStep{}
 			}

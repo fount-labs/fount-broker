@@ -11,11 +11,13 @@ import (
 
 // The draft and sending operations (thread-operations.md §5, §4.3), and the
 // worker's reply settings. Roles are opRoles' (members.go): approveDraft,
-// discardDraft and sendAgain are a reviewer's; setReplyMode an admin's.
+// discardDraft, sendAgain and draftReply are a reviewer's; setReplyMode an
+// admin's.
 //
 //	approveDraft  {draftId, draftRev, text?, attachments?, changes?, hash?, editingOk?}
 //	discardDraft  {draftId}
 //	sendAgain     {sentId, duplicateOk?}
+//	draftReply    {jobId}
 //	setReplyMode  {mode, signOff, owner?, firm?, baseRevision, acceptDisclosure?}   a worker operation; mode, signOff and acceptDisclosure are ignored
 //
 // approveDraft names the draft_rev it approves (decision 5): a stale one is
@@ -41,6 +43,10 @@ const (
 	CodeAttachmentsTooLarge OpCode = "ATTACHMENTS_TOO_LARGE"
 	CodeAttachmentMissing   OpCode = "ATTACHMENT_MISSING"
 	CodeApprovalUnsigned    OpCode = "APPROVAL_UNSIGNED"
+	CodeJobRunning          OpCode = "JOB_RUNNING"
+	CodeNotFromApp          OpCode = "NOT_FROM_APP"
+	CodeAlreadyDrafted      OpCode = "ALREADY_DRAFTED"
+	CodeNoRequesters        OpCode = "NO_REQUESTERS"
 )
 
 func init() {
@@ -62,6 +68,10 @@ func init() {
 		CodeAttachmentsTooLarge: "The attached files are too large for one email. Untick some and send again.",
 		CodeAttachmentMissing:   "An attached file is gone from the workspace. Untick it and send again.",
 		CodeApprovalUnsigned:    "Fount couldn't check this device's signature on the approval. Nothing was sent. Open the draft again and approve it.",
+		CodeJobRunning:          "The agent is still working. Stop it first.",
+		CodeNotFromApp:          "This turn came from an email, so its reply is already drafted.",
+		CodeAlreadyDrafted:      "This turn already has a reply draft.",
+		CodeNoRequesters:        "Nobody on this thread can get a reply.",
 	})
 }
 
@@ -92,6 +102,10 @@ type discardArgs struct {
 type sendAgainArgs struct {
 	SentID      string `json:"sentId"`
 	DuplicateOK bool   `json:"duplicateOk,omitempty"`
+}
+
+type draftReplyArgs struct {
+	JobID string `json:"jobId"`
 }
 
 // draftOp is an operation of this file, applied to its thread at rev.
@@ -129,6 +143,12 @@ func parseDraftThreadOp(env opEnvelope) (any, bool, error) {
 			return nil, true, err
 		}
 		return a, true, checkID("sent", a.SentID)
+	case "draftReply":
+		var a draftReplyArgs
+		if err := decodeArgs(env.Args, &a); err != nil {
+			return nil, true, err
+		}
+		return a, true, checkID("job", a.JobID)
 	}
 	return parseClaimOp(env)
 }
@@ -397,6 +417,85 @@ func (a sendAgainArgs) applyDraft(c *Coordinator, t *Tree, th *threadRecord, dev
 		return nil, effects{}, err
 	}
 	return []string{e.ID}, effects{mail: true}, nil
+}
+
+// draftReply is §5.1's "A note's turn drafts no email": the email of a turn
+// asked for in Fount, made on request. It is a result draft of the turn's
+// answer to the thread's requesters, with its job's outbox files, as a mail
+// job's would be, and always held from_app: it is approved in Fount, never
+// sent by the agent. Nobody is emailed, as whoever asked is in Fount. Pause
+// doesn't stop it: sending is what pause stops.
+func (a draftReplyArgs) applyDraft(c *Coordinator, t *Tree, th *threadRecord, device string, rev uint64, now time.Time) ([]string, effects, error) {
+	i := th.lastTurn(a.JobID)
+	if i < 0 {
+		if j := th.job(a.JobID); j != nil && j.unfinished() {
+			return nil, effects{}, refusal{code: CodeJobRunning}
+		}
+		return nil, effects{}, refusal{code: CodeNotFound}
+	}
+	turn := th.Entries[i]
+	if err := th.draftable(turn); err != nil {
+		return nil, effects{}, err
+	}
+	mb, err := loadMailbox(t)
+	if errors.Is(err, ErrNoMailbox) {
+		return nil, effects{}, refusal{code: CodeNoMailbox}
+	}
+	if err != nil {
+		return nil, effects{}, err
+	}
+	s, err := loadMailSettings(t)
+	if err != nil {
+		return nil, effects{}, err
+	}
+	to := th.replyRecipients(s)
+	if len(to) == 0 {
+		return nil, effects{}, refusal{code: CodeNoRequesters}
+	}
+	rs, err := loadReplySettings(t)
+	if err != nil {
+		return nil, effects{}, err
+	}
+	// The turn no longer offers a reply.
+	th.Entries[i].Rev = rev
+	id, _, err := c.resultDraft(t, th, mb, rs, turn, to, heldFromApp, rev, now)
+	if err != nil {
+		return nil, effects{}, err
+	}
+	return []string{id}, effects{}, nil
+}
+
+// lastTurn is the index of jobID's newest turn on th, or -1.
+func (th *threadRecord) lastTurn(jobID string) int {
+	for i, e := range slices.Backward(th.Entries) {
+		if e.Kind == entryTurn && e.JobID == jobID {
+			return i
+		}
+	}
+	return -1
+}
+
+// draftable is why draftReply can't make turn's email, or nil. Whether the
+// thread has anyone to reply to is the caller's to check.
+func (th *threadRecord) draftable(turn threadEntry) error {
+	switch {
+	case turn.State == turnLive:
+		return refusal{code: CodeJobRunning}
+	case th.requesterOf(turn.JobID) != "":
+		return refusal{code: CodeNotFromApp}
+	case th.resultDraftFor(turn.JobID):
+		return refusal{code: CodeAlreadyDrafted}
+	case !th.answered(turn):
+		return fmt.Errorf("%w: job %s's turn ended without an answer", ErrInvalid, turn.JobID)
+	}
+	return nil
+}
+
+// resultDraftFor says a result draft of jobID's answer is on th, in any state.
+func (th *threadRecord) resultDraftFor(jobID string) bool {
+	return slices.ContainsFunc(th.Entries, func(e threadEntry) bool {
+		return e.Kind == entryDraft && e.JobID == jobID && e.Draft.Content == draftContentResult
+	})
 }
 
 // The worker's reply settings: setReplyMode.
