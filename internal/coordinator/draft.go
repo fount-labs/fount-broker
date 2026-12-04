@@ -58,7 +58,7 @@ type draftEntry struct {
 	// its job's outbox (jobs/<job id>/outbox/) and members' saves of them
 	// (draftfiles.go). FileHashes are each one's SHA-256, hex, which a signed
 	// approval names. Sources are the files the job was given that an outbox
-	// file's bytes equal, by its path: the version it sends.
+	// file is a copy of, edited or not, by its path (keepOutboxSources).
 	Files      []string                `json:"files,omitempty"`
 	FileHashes map[string]string       `json:"fileHashes,omitempty"`
 	Sources    map[string]outboxSource `json:"sources,omitempty"`
@@ -336,7 +336,9 @@ func (c *Coordinator) makeDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *repl
 
 // resultDraft puts the draft of a turn's answer to to on th at rev, with its
 // job's outbox files and its bytes, held for held or, with none, the agent's
-// to send. Files that can't go with it stay in the job's outbox, unattached.
+// to send. An unchanged copy of one of the thread's own files is left out:
+// it's in the thread already. Files that can't go with it stay in the job's
+// outbox, unattached.
 // When no email can be made of it, it takes the entry off th again and
 // returns the build's error.
 func (c *Coordinator) resultDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *replySettings, turn threadEntry, to []string, held string, rev uint64, now time.Time) (string, *draftEntry, error) {
@@ -345,14 +347,18 @@ func (c *Coordinator) resultDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *re
 		AgentText: strings.TrimSpace(turn.Text), Text: strings.TrimSpace(turn.Text), Held: held, ByAgent: held == "",
 	}
 	th.replyTo(d, domainOf(mb.Address))
-	d.Files = slices.Clone(turn.Outputs)
-	if len(d.Files) > 0 {
+	if len(turn.Outputs) > 0 {
 		sources := map[string]outboxSource{}
 		if _, err := readJSON(t, outboxSourcesPath(turn.JobID), &sources); err != nil {
 			return "", nil, err
 		}
-		for _, p := range d.Files {
-			if src, ok := sources[p]; ok {
+		for _, p := range turn.Outputs {
+			src, ok := sources[p]
+			if th.inThread(src) {
+				continue
+			}
+			d.Files = append(d.Files, p)
+			if ok {
 				if d.Sources == nil {
 					d.Sources = map[string]outboxSource{}
 				}
@@ -461,19 +467,17 @@ func (c *Coordinator) buildDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *rep
 		files = append(files, outFile{Name: name, Data: data})
 		names = append(names, name)
 	}
-	var changes []changedFile
+	// A result's files are named once, in its Changes list.
+	attached, outputs := names, []outputLine(nil)
 	if d.Content == draftContentResult {
-		var err error
-		if changes, err = th.changesOf(t, th.entry(draftID).JobID); err != nil {
-			return err
-		}
+		attached, outputs = nil, d.outputLines(names)
 	}
 	parts := []string{sendKindReply, draftID, fmt.Sprint(d.DraftRev), fmt.Sprint(attempt)}
 	r := &sendRecord{
 		ID: c.sendID(th.WorkerID, parts...), Kind: sendKindReply, ThreadID: th.ID, DraftID: draftID,
 		DraftRev: d.DraftRev, Attempt: attempt, State: sendDraft, To: d.To,
 	}
-	text := renderBody(d.Text, names, changes, c.openLink(th))
+	text := renderBody(d.Text, attached, outputs, c.openLink(th))
 	raw, err := c.buildOut(t, th, mb, r, parts, d.Subject, d.InReplyTo, d.References, text, files, now)
 	if err != nil {
 		return err
@@ -525,31 +529,29 @@ func (th *threadRecord) versionName(draftID, name, hash string) string {
 	return fmt.Sprintf("%s v%d%s", stem, n, ext)
 }
 
-// changesOf is what jobID's turn proposed, as its reply lists them: each
-// file's name and whether it's new or changed, from the version the job was
-// given (bases.json). A discarded proposal is no change.
-func (th *threadRecord) changesOf(t *Tree, jobID string) ([]changedFile, error) {
-	i := th.lastTurn(jobID)
-	if jobID == "" || i < 0 || len(th.Entries[i].Proposed) == 0 {
-		return nil, nil
-	}
-	turn := th.Entries[i]
-	bases, err := loadBases(t, jobID)
-	if err != nil {
-		return nil, err
-	}
-	var out []changedFile
-	for _, p := range turn.Proposed {
-		if turn.Decided[p] == proposalDiscarded {
-			continue
+// outputLines are d's files as its reply lists them, by the names in names:
+// each one changed from the file it is a copy of, a Context file sent
+// unchanged, or new. A member's save of a file is the file it replaced,
+// changed.
+func (d *draftEntry) outputLines(names []string) []outputLine {
+	var out []outputLine
+	for i, p := range d.Files {
+		from := p
+		for _, ed := range slices.Backward(d.Edits) {
+			if ed.Path == from {
+				from = ed.From
+			}
 		}
-		summary := "changed"
-		if base, ok := bases[p]; ok && base == "" {
-			summary = "new"
+		summary := "new"
+		if src, ok := d.Sources[from]; ok {
+			summary = "changed"
+			if d.FileHashes[p] == src.SHA256 {
+				summary = "unchanged"
+			}
 		}
-		out = append(out, changedFile{Name: path.Base(p), Summary: summary})
+		out = append(out, outputLine{Name: names[i], Summary: summary})
 	}
-	return out, nil
+	return out
 }
 
 // openLink is a reply's "Open in Fount" link to th: ids only, in the

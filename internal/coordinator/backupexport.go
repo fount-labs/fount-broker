@@ -22,7 +22,7 @@ import (
 //	mail/held/          mail held for a person, as received
 //	mail/sent/          the send journal: every reply and what became of it
 //	sessions/           the workspace's .fount folder: sessions and transcripts
-//	jobs/               each job's events and proposed versions
+//	jobs/               each job's events and outputs
 //	record/             the rest of the worker's records, as stored
 //
 // The search index is left out: it is rebuilt from the files.
@@ -106,7 +106,7 @@ func (c *Coordinator) ExportWorker(device, workerID string) ([]byte, error) {
 		"threads":  "each thread, as the app shows it",
 		"mail":     "the email agent's address, mail held for a person, and every reply sent",
 		"sessions": "the workspace's sessions and transcripts",
-		"jobs":     "each job's events and proposed file versions",
+		"jobs":     "each job's events and outputs",
 		"record":   "the rest of the email agent's records",
 	}}
 	if mb, err := loadMailbox(t); err == nil {

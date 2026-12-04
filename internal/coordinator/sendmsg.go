@@ -21,8 +21,8 @@ import (
 
 // A worker email's bytes, as Desktop's mail/send/message.rs and body.rs make
 // them: a plain-text body from the agent's markdown, citations as numbered
-// notes over a Sources list, the files the email carries, the changes its job
-// proposed, the "Open in Fount" link, and the footer (decision 13). The bytes
+// notes over a Sources list, the files the email carries and what each is,
+// the "Open in Fount" link, and the footer (decision 13). The bytes
 // are built once, when a draft or notice is made, and kept; a send posts
 // exactly them (decision 14). The HTML part Desktop adds
 // isn't built here yet: Cloud's emails are text/plain.
@@ -258,17 +258,18 @@ func replySubject(subject string) string {
 	return "Re: " + subject
 }
 
-// changedFile is a file a job proposed, as a reply's Changes list names it
-// (body.rs's ChangedFile): its name, never its folders, and what changed.
-type changedFile struct {
+// outputLine is a file a reply carries, as its Changes list names it
+// (body.rs's ChangedFile): the name it's sent under, never its folders, and
+// "changed", "new" or "unchanged".
+type outputLine struct {
 	Name, Summary string
 }
 
 // renderBody is the agent's markdown as the email's text: each citation
 // [[path?page=N|alias]] becomes [n] over a Sources list, the files carried
-// and the changes proposed are listed, the changes never attached, and the
-// "Open in Fount" link closes it.
-func renderBody(markdown string, attached []string, changes []changedFile, link string) string {
+// are listed, as attached or, a result's, in its Changes with what each is,
+// and the "Open in Fount" link closes it.
+func renderBody(markdown string, attached []string, changes []outputLine, link string) string {
 	text, sources := markCitations(markdown)
 	sections := []string{strings.TrimRight(text, " \t\n")}
 	if len(attached) > 0 {

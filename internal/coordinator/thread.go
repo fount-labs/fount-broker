@@ -41,8 +41,8 @@ const (
 var ErrNoThread = errors.New("no such thread")
 
 // ThreadStatus is thread-operations.md §3's, first match wins: working,
-// waiting on a question its job ended on, review while a draft reply or a
-// finished turn's file change waits for a decision, held or idle.
+// waiting on a question its job ended on, review while a draft reply waits
+// for a decision, held or idle.
 type ThreadStatus string
 
 const (
@@ -123,11 +123,11 @@ type threadEntry struct {
 	Device string `json:"device,omitempty"`
 	Text   string `json:"text,omitempty"`
 	// A turn's job, its state and, once it ends, the files it put in
-	// outbox/, by tree path (jobs/<job id>/outbox/…), and the files it
-	// proposed (jobs/<job id>/proposed/), by the path each would have in the
-	// worker root.
-	// Decided is what became of each proposal accepted or discarded, by
-	// path; the rest are pending. A note names its job here too.
+	// outbox/, by tree path (jobs/<job id>/outbox/…). A note names its job
+	// here too. Proposed and Decided are a turn's from before jobs only read
+	// the worker's Files: the changes it proposed (jobs/<job id>/proposed/),
+	// by the path each would have in the worker root, and what became of
+	// each one decided. They are only shown.
 	JobID    string            `json:"jobId,omitempty"`
 	State    string            `json:"state,omitempty"`
 	Outputs  []string          `json:"outputs,omitempty"`
@@ -245,7 +245,7 @@ func (th *threadRecord) status() ThreadStatus {
 	if slices.ContainsFunc(th.Entries, func(e threadEntry) bool { return e.Kind == entryQuestion && e.State == questionOpen }) {
 		return StatusWaiting
 	}
-	if th.pendingDraft() || th.pendingProposal() {
+	if th.pendingDraft() {
 		return StatusReview
 	}
 	if th.holding() {
@@ -254,33 +254,46 @@ func (th *threadRecord) status() ThreadStatus {
 	return StatusIdle
 }
 
-// pendingProposal says a finished turn proposed a file change nobody has
-// accepted or discarded yet. A reply sent, by the agent or a person, leaves
-// it pending.
-func (th *threadRecord) pendingProposal() bool {
-	return slices.ContainsFunc(th.Entries, func(e threadEntry) bool {
-		return e.Kind == entryTurn && e.State == turnDone && slices.ContainsFunc(e.Proposed, func(p string) bool { return e.Decided[p] == "" })
-	})
-}
-
-// What a thread in review waits on, its summary's and header's Review: a
-// draft reply, which comes first, or only file changes.
+// What a thread's summary and header say it asks the caller to look at,
+// their Review: a draft reply, which comes first, or, on a summary, the
+// outputs of a turn the caller's device hasn't read.
 const (
 	reviewReply   = "reply"
-	reviewChanges = "changes"
+	reviewOutputs = "outputs"
 )
 
 // review is what th waits on while it is in review, or "".
 func (th *threadRecord) review() string {
-	switch {
-	case th.Status != StatusReview:
-		return ""
-	case th.pendingDraft():
+	if th.Status == StatusReview && th.pendingDraft() {
 		return reviewReply
-	case th.pendingProposal():
-		return reviewChanges
 	}
 	return ""
+}
+
+// hasOutputs says th's latest finished turn left outputs, other than
+// unchanged copies of the thread's own files, whether or not a reply took
+// them.
+func (th *threadRecord) hasOutputs(t *Tree) (bool, error) {
+	for _, e := range slices.Backward(th.Entries) {
+		if e.Kind != entryTurn || e.State != turnDone {
+			continue
+		}
+		if len(e.Outputs) == 0 {
+			return false, nil
+		}
+		sources := map[string]outboxSource{}
+		if _, err := readJSON(t, outboxSourcesPath(e.JobID), &sources); err != nil {
+			return false, err
+		}
+		return slices.ContainsFunc(e.Outputs, func(p string) bool { return !th.inThread(sources[p]) }), nil
+	}
+	return false, nil
+}
+
+// inThread says src is an unchanged copy of one of th's own files: it's in
+// the thread already, so a reply leaves it out.
+func (th *threadRecord) inThread(src outboxSource) bool {
+	return src.Same && th.Folder != "" && strings.HasPrefix(src.Path, th.rootThreadDir())
 }
 
 func (th *threadRecord) job(id string) *threadJob {
@@ -295,17 +308,6 @@ func (th *threadRecord) job(id string) *threadJob {
 func (th *threadRecord) liveTurn(jobID string) *threadEntry {
 	for i := range th.Entries {
 		if e := &th.Entries[i]; e.Kind == entryTurn && e.JobID == jobID && e.State == turnLive {
-			return e
-		}
-	}
-	return nil
-}
-
-// proposalTurn is the ended turn of jobID that proposed path.
-func (th *threadRecord) proposalTurn(jobID, path string) *threadEntry {
-	for i := range th.Entries {
-		e := &th.Entries[i]
-		if e.Kind == entryTurn && e.JobID == jobID && e.State == turnDone && slices.Contains(e.Proposed, path) {
 			return e
 		}
 	}
@@ -345,18 +347,18 @@ type jobView struct {
 // failed when it fails. A job the thread already saw end is never changed
 // again: a cancel the thread recorded stands even if the job finished first.
 // left lists what a finished job left. It reports whether anything changed.
-// jobFiles are what a finished job left: its outbox and its proposals, and
-// its turn summary, nil when its events have none that holds.
+// jobFiles are what a finished job left: its outbox, and its turn summary,
+// nil when its events have none that holds.
 type jobFiles struct {
-	outputs, proposed []string
-	turn              *turnSummary
-	enclave           *RunnerEnclave
+	outputs []string
+	turn    *turnSummary
+	enclave *RunnerEnclave
 }
 
 // endTurn fills an ended turn from what its job left, and asks the question
 // the job ended on.
 func (th *threadRecord) endTurn(e *threadEntry, f jobFiles, rev uint64, now time.Time) error {
-	e.State, e.Outputs, e.Proposed, e.Enclave = turnDone, f.outputs, f.proposed, f.enclave
+	e.State, e.Outputs, e.Enclave = turnDone, f.outputs, f.enclave
 	if f.turn == nil {
 		return nil
 	}
@@ -487,10 +489,6 @@ func (c *Coordinator) follow(t *Tree, th *threadRecord) (bool, error) {
 	left := func(jobID string) jobFiles {
 		var f jobFiles
 		f.outputs = t.List(jobOutbox(jobID))
-		proposed := prefixJobs + jobID + "/proposed/"
-		for _, p := range t.List(proposed) {
-			f.proposed = append(f.proposed, strings.TrimPrefix(p, proposed))
-		}
 		if events, err := t.Read(prefixJobs + jobID + "/events.jsonl"); err == nil {
 			// A summary that doesn't hold is dropped; the error would quote
 			// nothing, but the turn shows its state and files without it.
@@ -520,8 +518,9 @@ type ThreadSummary struct {
 	Worker   string       `json:"worker"`
 	Revision uint64       `json:"revision"`
 	Status   ThreadStatus `json:"status"`
-	// Review is what a thread in review waits on: "reply", a draft reply,
-	// or "changes", only file changes to accept or discard. Absent otherwise.
+	// Review is what the thread asks the caller to look at: "reply", a
+	// draft reply, or "outputs", the files its latest finished turn left,
+	// when the caller's device hasn't read the thread. Absent otherwise.
 	Review  string  `json:"review,omitempty"`
 	Subject string  `json:"subject"`
 	Preview *string `json:"preview"`
@@ -541,7 +540,8 @@ type ThreadHeader struct {
 	Worker   WorkerName   `json:"worker"`
 	Subject  string       `json:"subject"`
 	Status   ThreadStatus `json:"status"`
-	// Review is the summary's.
+	// Review is "reply" while a draft reply waits; the thread is being
+	// read, so never "outputs".
 	Review string `json:"review,omitempty"`
 	// ReplyMode and SignOff are the worker's (draft.go's replySettings).
 	ReplyMode    string   `json:"replyMode"`
@@ -589,9 +589,8 @@ type noteView struct {
 }
 
 // turnView is an agent turn: its steps and final text from the runner's turn
-// summary, its outbox files and the files it proposed, as Desktop's turns are
-// drawn. A pending proposal names its path, for opening it to Accept or
-// Discard.
+// summary, and its outbox files, as Desktop's turns are drawn. An older
+// turn's proposals are drawn as files too, read-only.
 type turnView struct {
 	entryHead
 	JobID string           `json:"jobId"`
@@ -620,24 +619,10 @@ type attachmentView struct {
 	// it: an outbox file's (jobs/<job id>/outbox/…), a draft's save of one
 	// (jobs/<job id>/drafts/…) or a sent reply's (root/threads/…).
 	Path string `json:"path,omitempty"`
-	// Source is the worker-root path of the given file an outbox file's
-	// bytes equal: the version a reply sends.
+	// Source is the worker-root path of the given file an outbox file is a
+	// copy of, edited or not.
 	Source string `json:"source,omitempty"`
 	Note   string `json:"note,omitempty"`
-	// Proposal is a pending proposal's path in the worker root.
-	Proposal string `json:"proposal,omitempty"`
-}
-
-// What became of a proposal, in a turn's Decided.
-const (
-	proposalAccepted  = "accepted"
-	proposalDiscarded = "discarded"
-)
-
-var proposalNotes = map[string]string{
-	"":                "Proposed",
-	proposalAccepted:  "Accepted",
-	proposalDiscarded: "Discarded",
 }
 
 type eventView struct {
@@ -729,9 +714,10 @@ func (th *threadRecord) display(since uint64) []DisplayEntry {
 				v.Files = append(v.Files, attachmentView{Name: path.Base(p), Path: p})
 			}
 			for _, p := range e.Proposed {
-				a := attachmentView{Name: path.Base(p), Note: proposalNotes[e.Decided[p]]}
+				// Accepting or discarding a proposal removed its file.
+				a := attachmentView{Name: path.Base(p)}
 				if e.Decided[p] == "" {
-					a.Proposal = p
+					a.Path = prefixJobs + e.JobID + "/proposed/" + p
 				}
 				v.Files = append(v.Files, a)
 			}

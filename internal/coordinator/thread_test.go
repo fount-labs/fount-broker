@@ -20,7 +20,7 @@ import (
 
 // threadRunner holds each agent job until the test releases it or the job is
 // cancelled, and keeps each job's prompt. A job leaves out.md in its outbox
-// and files/report.md, naming its prompt, in the worker's files.
+// and writes files/report.md, naming its prompt, which is an output too.
 type threadRunner struct {
 	mu      sync.Mutex
 	prompts []string
@@ -316,15 +316,16 @@ func TestStartThreadRunsTheNoteAndRetriesByOpID(t *testing.T) {
 	}
 	r.release <- struct{}{}
 	th = waitThread(t, c, w, tid, "the job ends", func(th *threadRecord) bool { return th.Revision == 3 })
-	// Its proposal waits for a decision.
-	if kinds(th) != "note turn:done" || th.Status != StatusReview || th.StatusAt != 3 {
+	// Its write to files/ is an output; nothing waits for a decision.
+	if kinds(th) != "note turn:done" || th.Status != StatusIdle || th.StatusAt != 3 {
 		t.Fatalf("finished: %s, %s at %d", kinds(th), th.Status, th.StatusAt)
 	}
-	if out := th.Entries[1].Outputs; len(out) != 1 || out[0] != "jobs/"+th.Jobs[0].ID+"/outbox/out.md" {
+	outbox := "jobs/" + th.Jobs[0].ID + "/outbox/"
+	if out := th.Entries[1].Outputs; !slices.Equal(out, []string{outbox + "out.md", outbox + "report.md"}) {
 		t.Errorf("outputs %v", out)
 	}
-	if proposed := th.Entries[1].Proposed; len(proposed) != 1 || proposed[0] != "files/report.md" {
-		t.Errorf("proposed %v", proposed)
+	if data, _ := c.ReadFile(w.ID, prefixRoot+"files/report.md"); data != nil {
+		t.Errorf("the job wrote the worker's Files: %q", data)
 	}
 	turn, ok := th.display(0)[1].(turnView)
 	if !ok || len(turn.Files) != 2 || turn.Files[0].Name != "out.md" || turn.Files[1].Name != "report.md" {
@@ -369,14 +370,14 @@ func TestANoteReplacesARunningJob(t *testing.T) {
 		t.Errorf("the note's prompt: %q", p)
 	}
 	r.release <- struct{}{}
-	th = waitThread(t, c, w, tid, "the note's job ends", func(th *threadRecord) bool { return th.Status == StatusReview })
+	th = waitThread(t, c, w, tid, "the note's job ends", func(th *threadRecord) bool { return th.Status == StatusIdle })
 	if kinds(th) != "note turn:cancelled note event:job_replaced turn:done" {
 		t.Fatalf("entries: %s", kinds(th))
 	}
 	// The cancelled job's outputs were dropped; the note's job's were kept.
 	paths, _ := c.ListFiles(w.ID, "jobs/")
 	paths = slices.DeleteFunc(paths, func(p string) bool { return !strings.Contains(p, "/outbox/") })
-	if len(paths) != 1 || !strings.Contains(paths[0], th.Jobs[1].ID) {
+	if len(paths) != 2 || !strings.Contains(paths[0], th.Jobs[1].ID) || !strings.Contains(paths[1], th.Jobs[1].ID) {
 		t.Errorf("outputs %v", paths)
 	}
 }
@@ -428,84 +429,56 @@ func TestCancelJob(t *testing.T) {
 		t.Fatalf("cancel a queued job: %+v", res)
 	}
 	r2.release <- struct{}{}
-	waitThread(t, c2, w2, first, "the first job ends", func(th *threadRecord) bool { return th.Status == StatusReview })
+	waitThread(t, c2, w2, first, "the first job ends", func(th *threadRecord) bool { return th.Status == StatusIdle })
 	time.Sleep(100 * time.Millisecond)
 	if th := readThread(t, c2, w2, second); kinds(th) != "note turn:cancelled" || th.Status != StatusIdle || r2.started() != 1 {
 		t.Fatalf("the cancelled queued job: %s, %s, %d started", kinds(th), th.Status, r2.started())
 	}
 }
 
-func TestAcceptAndDiscardAProposal(t *testing.T) {
+// A turn from before jobs only read the worker's Files still shows its
+// proposals, as files: a pending one by its kept file, a decided one, whose
+// file is gone, by name. Nothing can accept or discard them now.
+func TestOldProposalsShowAsFiles(t *testing.T) {
 	c, r, w := newThreadCoordinator(t, `{"model":"m"}`)
 	tid := startThread(t, c, w, "op_1", "Write the report").ThreadID
 	r.release <- struct{}{}
-	th := waitThread(t, c, w, tid, "the job ends", func(th *threadRecord) bool { return th.Revision == 3 })
-	first := th.Jobs[0].ID
-	report := proposalArgs{JobID: first, Path: "files/report.md"}
-	if th.Status != StatusReview || th.summary().Review != reviewChanges {
-		t.Fatalf("a turn's proposal waits, the thread is %s %q", th.Status, th.summary().Review)
-	}
-
-	res := threadOp(t, c, w, tid, "op_2", 3, "acceptProposal", report)
-	if !res.OK || res.Revision != 4 {
-		t.Fatalf("accept: %+v", res)
-	}
-	if data, _ := c.ReadFile(w.ID, prefixRoot+"files/report.md"); string(data) != "report: Write the report" {
-		t.Fatalf("the accepted file reads %q", data)
-	}
-	if left, _ := c.ListFiles(w.ID, prefixJobs+first+"/proposed/"); len(left) != 0 {
-		t.Errorf("the proposal is still there: %v", left)
-	}
-	th = readThread(t, c, w, tid)
-	turn := th.display(3)[0].(turnView)
-	if got := turn.Files[1]; got.Name != "report.md" || got.Note != "Accepted" || got.Proposal != "" || turn.Rev != 4 {
-		t.Errorf("the accepted turn shows %+v at %d", got, turn.Rev)
-	}
-	if again := threadOp(t, c, w, tid, "op_2", 3, "acceptProposal", report); !again.OK || again.Revision != 4 {
-		t.Fatalf("a retry: %+v", again)
-	}
-	if twice := threadOp(t, c, w, tid, "op_3", 4, "discardProposal", report); twice.Code != CodeProposalDecided || twice.Revision != 4 {
-		t.Fatalf("discarding an accepted proposal: %+v", twice)
-	}
-
-	// The next job changes report.md; someone changes it before it's accepted.
-	threadOp(t, c, w, tid, "op_4", 4, "sendNote", noteArgs{Text: "Add the totals"})
-	eventually(t, "the second job runs", func() bool { return r.started() == 2 })
-	r.release <- struct{}{}
-	// Its proposal waits for a decision, so the thread is in review.
-	th = waitThread(t, c, w, tid, "the second job ends", func(th *threadRecord) bool { return th.Status == StatusReview })
-	second := th.Jobs[1].ID
-	if th.Entries[len(th.Entries)-1].Proposed[0] != "files/report.md" {
-		t.Fatalf("the second job proposed %v", th.Entries[len(th.Entries)-1].Proposed)
-	}
-	pending := th.display(0)[len(th.Entries)-1].(turnView).Files[1]
-	if pending.Note != "Proposed" || pending.Proposal != "files/report.md" {
-		t.Errorf("a pending proposal shows %+v", pending)
-	}
-	if err := c.putFile(anyDevice, w.ID, "files/report.md", []byte("mine")); err != nil {
+	th := waitThread(t, c, w, tid, "the job ends", func(th *threadRecord) bool { return th.Status == StatusIdle })
+	job := th.Jobs[0].ID
+	err := c.change(w.ID, anyDevice, func(tr *Tree) error {
+		stored, err := loadThread(tr, tid)
+		if err != nil {
+			return err
+		}
+		stored.Entries[1].Proposed = []string{"files/a.md", "files/b.md"}
+		stored.Entries[1].Decided = map[string]string{"files/b.md": "accepted"}
+		if err := tr.Write(prefixJobs+job+"/proposed/files/a.md", []byte("a")); err != nil {
+			return err
+		}
+		return saveThread(tr, stored)
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	rev := th.Revision
-	moved := threadOp(t, c, w, tid, "op_5", rev, "acceptProposal", proposalArgs{JobID: second, Path: "files/report.md"})
-	if moved.OK || moved.Code != CodeFilesChanged || moved.Detail["path"] != "files/report.md" || moved.Revision != rev {
-		t.Fatalf("accepting over a changed file: %+v", moved)
-	}
-	res = threadOp(t, c, w, tid, "op_6", rev, "discardProposal", proposalArgs{JobID: second, Path: "files/report.md"})
-	if !res.OK || res.Revision != rev+1 {
-		t.Fatalf("discard: %+v", res)
-	}
-	if data, _ := c.ReadFile(w.ID, prefixRoot+"files/report.md"); string(data) != "mine" {
-		t.Errorf("discarding changed the file: %q", data)
-	}
 	th = readThread(t, c, w, tid)
-	if got := th.display(rev)[0].(turnView).Files[1]; got.Note != "Discarded" || got.Proposal != "" {
-		t.Errorf("the discarded turn shows %+v", got)
+	if th.Status != StatusIdle || th.review() != "" {
+		t.Fatalf("old proposals: %s %q", th.Status, th.review())
 	}
-	if th.Status != StatusIdle {
-		t.Errorf("every proposal decided, the thread is %s", th.Status)
+	files := th.display(0)[1].(turnView).Files
+	want := []attachmentView{
+		{Name: "out.md", Path: prefixJobs + job + "/outbox/out.md"},
+		{Name: "report.md", Path: prefixJobs + job + "/outbox/report.md"},
+		{Name: "a.md", Path: prefixJobs + job + "/proposed/files/a.md"},
+		{Name: "b.md"},
 	}
-	if _, err := c.applyThreadOp(anyDevice, w.ID, tid, opEnvelope{OpID: "op_7", ThreadID: tid, Kind: "acceptProposal", Args: json.RawMessage(`{"jobId":"` + second + `","path":"other.md"}`)}); !errors.Is(err, ErrInvalid) {
-		t.Errorf("a file the job never proposed: %v", err)
+	if !slices.Equal(files, want) {
+		t.Fatalf("the turn shows %+v", files)
+	}
+	for _, kind := range []string{"acceptProposal", "discardProposal"} {
+		env := opEnvelope{OpID: "op_2", ThreadID: tid, Kind: kind, Args: json.RawMessage(`{"jobId":"` + job + `","path":"files/a.md"}`)}
+		if _, err := c.applyThreadOp(anyDevice, w.ID, tid, env); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: %v", kind, err)
+		}
 	}
 }
 
@@ -530,7 +503,7 @@ func TestOperationsThatArentHereOrArentRight(t *testing.T) {
 		{opEnvelope{OpID: "op_1", ThreadID: "thr_1", Kind: "sendNote"}, "thr_1", ErrInvalid},
 		{opEnvelope{OpID: "op_1", ThreadID: "thr_1", Kind: "sendNote", Args: json.RawMessage(`{"text":"hi","extra":1}`)}, "thr_1", ErrInvalid},
 		{opEnvelope{OpID: "op_1", ThreadID: "thr_1", Kind: "sendNote", Args: json.RawMessage(`{"text":"hi","files":["../x"]}`)}, "thr_1", ErrInvalid},
-		{opEnvelope{OpID: "op_1", ThreadID: "thr_1", Kind: "acceptProposal", Args: json.RawMessage(`{"jobId":"j_1","path":"../x"}`)}, "thr_1", ErrInvalid},
+		{opEnvelope{OpID: "op_1", ThreadID: "thr_1", Kind: "acceptProposal", Args: json.RawMessage(`{"jobId":"j_1","path":"files/x.md"}`)}, "thr_1", ErrInvalid},
 	} {
 		if _, err := c.applyThreadOp(anyDevice, w.ID, tc.path, tc.env); !errors.Is(err, tc.want) {
 			t.Errorf("%s %s: %v, want %v", tc.env.Kind, tc.env.Args, err, tc.want)

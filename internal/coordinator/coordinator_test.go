@@ -154,10 +154,10 @@ func TestAJobRunsAndKeepsOnlyItsResults(t *testing.T) {
 		t.Fatalf("the runner changed instructions.md to %q", got)
 	}
 	if got, _ := c.ReadFile(w.ID, "root/files/memo.md"); string(got) != "memo v1" {
-		t.Fatalf("the memo changed without review: %q", got)
+		t.Fatalf("the job changed the memo: %q", got)
 	}
-	if got, _ := c.ReadFile(w.ID, "jobs/"+job.ID+"/proposed/files/memo.md"); string(got) != "memo v2" {
-		t.Fatalf("proposal: %q", got)
+	if got, _ := c.ReadFile(w.ID, "jobs/"+job.ID+"/outbox/memo.md"); string(got) != "memo v2" {
+		t.Fatalf("the memo's output: %q", got)
 	}
 	if got, _ := c.ReadFile(w.ID, "fount/conversations/s_t1.json"); string(got) != `{"turns":1}` {
 		t.Fatalf("session: %q", got)
@@ -355,7 +355,7 @@ func TestAPI(t *testing.T) {
 	}
 	waitJob(t, c, j["id"].(string))
 	code, list := do("GET", "/v0/workers/"+id+"/files?prefix=jobs/"+j["id"].(string)+"/outbox/", "")
-	if code != 200 || len(list["paths"].([]any)) != 1 {
+	if code != 200 || len(list["paths"].([]any)) != 2 {
 		t.Fatalf("list: %d %v", code, list)
 	}
 }

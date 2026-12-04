@@ -65,8 +65,6 @@ var opRoles = map[string]Role{
 	"startThread":     RoleReviewer,
 	"sendNote":        RoleReviewer,
 	"cancelJob":       RoleReviewer,
-	"acceptProposal":  RoleReviewer,
-	"discardProposal": RoleReviewer,
 	"approveDraft":    RoleReviewer,
 	"discardDraft":    RoleReviewer,
 	"sendAgain":       RoleReviewer,

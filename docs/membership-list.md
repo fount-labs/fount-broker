@@ -367,7 +367,7 @@ bytes. Vectors for every format here: `internal/coordinator/testdata/team-invite
 
 | Role | May |
 |---|---|
-| reviewer | On the workers assigned to them: read the worker, its threads and files; start threads; send notes; cancel jobs; accept or discard proposals; approve, discard and resend drafts; answer, dismiss and forward questions; run held mail; claim; mark read. Read the team's log. |
+| reviewer | On the workers assigned to them: read the worker, its threads and files; start threads; send notes; cancel jobs; approve, discard and resend drafts; answer, dismiss and forward questions; run held mail; claim; mark read. Read the team's log. |
 | admin | On every worker of the team: all of that, plus change the worker's settings and requesters, write its own files and queue raw jobs. On the team: sign lists (members, roles, assignments, invites, devices, workers; deleting a worker is omitting it), export (H). |
 
 The table is one map in code, `opRoles`, keyed by route pattern or operation kind:
