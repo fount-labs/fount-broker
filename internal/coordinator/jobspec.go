@@ -33,6 +33,11 @@ type JobSpec struct {
 	// Resume makes the job continue the session's saved wait with an
 	// answer (question.go), with no instruction of its own.
 	Resume *ResumeSpec `json:"resume,omitempty"`
+	// FromApp says the turn was asked for in Fount: no requester's email
+	// started or answered it, so the runner gives it the chat's tools. Only
+	// the coordinator sets it (noteJob, resumeJob); a spec that comes with it
+	// is refused.
+	FromApp bool `json:"fromApp,omitempty"`
 }
 
 const (
@@ -59,6 +64,9 @@ func ParseJobSpec(r io.Reader) (JobSpec, error) {
 	}
 	if dec.More() {
 		return spec, errors.New("job spec: trailing data after the object")
+	}
+	if spec.FromApp {
+		return spec, fmt.Errorf("%w: fromApp is the coordinator's to set", ErrInvalid)
 	}
 	return spec, spec.check()
 }
@@ -106,8 +114,12 @@ type runnerJob struct {
 	// Resume is the JobSpec's: fount-runner answers the session's saved
 	// wait and runs the turn it queues, with an empty prompt.
 	Resume *ResumeSpec `json:"resume,omitempty"`
+	// FromApp is the JobSpec's, which fount-runner hands on to the job
+	// (job.ts's JobFrame, job.fromApp). Absent for a mail turn, so a runner
+	// that predates it still takes those.
+	FromApp bool `json:"fromApp,omitempty"`
 }
 
 func (s JobSpec) runnerJob() ([]byte, error) {
-	return json.Marshal(runnerJob{SessionID: s.SessionID, Prompt: s.Instruction, Config: s.Config, Script: s.Script, Message: s.Message, Resume: s.Resume})
+	return json.Marshal(runnerJob{SessionID: s.SessionID, Prompt: s.Instruction, Config: s.Config, Script: s.Script, Message: s.Message, Resume: s.Resume, FromApp: s.FromApp})
 }

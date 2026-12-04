@@ -308,7 +308,8 @@ const replacedNote = "The user wrote you a note while you were working, so that 
 	"and its file changes undone. Work from the note.\n\n"
 
 // noteJob is the job a note starts on th: the JobSpec the coordinator builds
-// from the thread, with the coordinator's model settings.
+// from the thread, with the coordinator's model settings. A note is written
+// in Fount, so its turn is from the app.
 func (c *Coordinator) noteJob(th *threadRecord, text string, replacing bool) (string, JobSpec, error) {
 	if len(c.cfg.JobConfig) == 0 {
 		return "", JobSpec{}, refusal{code: CodeNoModel}
@@ -324,7 +325,7 @@ func (c *Coordinator) noteJob(th *threadRecord, text string, replacing bool) (st
 	if err != nil {
 		return "", JobSpec{}, err
 	}
-	return id, JobSpec{ThreadID: th.ID, SessionID: th.SessionID, Instruction: instruction, Config: c.cfg.JobConfig}, nil
+	return id, JobSpec{ThreadID: th.ID, SessionID: th.SessionID, Instruction: instruction, Config: c.cfg.JobConfig, FromApp: true}, nil
 }
 
 // effects are what an applied operation does once the thread is committed:
