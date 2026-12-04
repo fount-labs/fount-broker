@@ -275,7 +275,9 @@ func (c *Coordinator) settleQuestion(th *threadRecord, q *threadEntry, ans quest
 	return effects{jobID: jobID, spec: spec}, nil
 }
 
-// resumeJob is the job that continues th's session from q's wait.
+// resumeJob is the job that continues th's session from q's wait, answered
+// in Fount. It is from the app unless a requester's email asked the work
+// that asked q, as requesterOf reads it.
 func (c *Coordinator) resumeJob(th *threadRecord, q *threadEntry, payload json.RawMessage) (string, JobSpec, error) {
 	if len(c.cfg.JobConfig) == 0 {
 		return "", JobSpec{}, refusal{code: CodeNoModel}
@@ -287,7 +289,7 @@ func (c *Coordinator) resumeJob(th *threadRecord, q *threadEntry, payload json.R
 	if err != nil {
 		return "", JobSpec{}, err
 	}
-	spec := JobSpec{ThreadID: th.ID, SessionID: th.SessionID, Config: c.cfg.JobConfig, Resume: &ResumeSpec{WaitID: q.WaitID, Answer: payload}}
+	spec := JobSpec{ThreadID: th.ID, SessionID: th.SessionID, Config: c.cfg.JobConfig, Resume: &ResumeSpec{WaitID: q.WaitID, Answer: payload}, FromApp: q.AskedOf == ""}
 	return id, spec, spec.check()
 }
 
