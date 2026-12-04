@@ -269,7 +269,7 @@ Both APIs serve the same worker routes, under `/v0` (dev and test) and `/v1`
 | `GET /workers/{id}/threads` | `{"threads":[ThreadSummary…]}`, newest first |
 | `GET /workers/{id}/threads/{tid}` | The thread's display form, a `ThreadView` |
 | `GET /workers/{id}/threads/{tid}?since=N` | A `ThreadChanges`: everything (`full`) when `N` is 0 or past the thread's revision, else the header if the thread moved and each entry changed after `N` |
-| `POST /workers/{id}/threads/{tid}/ops` | A thread operation: `sendNote`, `cancelJob`, `acceptProposal`, `discardProposal`, `draftReply` |
+| `POST /workers/{id}/threads/{tid}/ops` | A thread operation: `sendNote`, `cancelJob`, `draftReply` |
 | `POST /workers/{id}/ops` | A worker operation: `startThread` |
 
 A worker's threads are records in its tree, under its DEK
@@ -288,10 +288,10 @@ builds itself with `--job-config`'s model settings (a file, or the JSON object
 inline); a note stops the thread's
 unfinished job first. `cancelJob` (`{"jobId"}`) stops a queued or running job
 and drops what it leaves. A turn opens when its job runs and ends done or
-failed with it. `acceptProposal` and `discardProposal` (`{"jobId", "path"}`)
-decide one of a finished job's proposals: Accept makes it the worker's file if
-the file is still the version the job was given, else `FILES_CHANGED`; a second
-decision is `PROPOSAL_DECIDED`. A turn asked for in Fount drafts no email; its
+failed with it. A thread is `review` only while a draft reply waits; a
+summary's `review` is `"reply"` then, or `"outputs"` when the caller's device
+hasn't read the thread and its latest finished turn's reply took files. A turn
+asked for in Fount drafts no email; its
 view carries `canDraftReply: true` while `draftReply` (`{"jobId"}`) can make
 one, a reply held for approval in Fount (`JOB_RUNNING`, `NOT_FROM_APP`,
 `ALREADY_DRAFTED`, `NO_REQUESTERS` otherwise). The other operations Fount has answer 501 until
@@ -304,17 +304,20 @@ from the thread records into the job's copy only, the worker's Files under
 `files/`, and an empty `outbox/` and `scratch/`. The coordinator keeps its IDs
 in its records, never in a path a job sees.
 
-When a job ends the coordinator keeps the workspace's `.fount` folder, the
-files in `outbox/` at `jobs/<job id>/outbox/` (a draft reply's files; an
-outbox file equal to a file the job was given names it in
-`jobs/<job id>/outbox.json`), and each change or new file under `files/` as a
-proposal at `jobs/<job id>/proposed/<path>`. `scratch/` is thrown away, and
-any other change, an input's, is dropped and counted, and
-`jobs/<job id>/bases.json` keeps the hash of the version each proposal started
-from. A thread's turn lists the job's outbox, then the files it proposed: a
-pending one with its `proposal` path, which
-`GET /workers/{id}/files/jobs/<job id>/proposed/<path>` reads, and a decided
-one noted Accepted or Discarded. A sent reply becomes the thread's next
+When a job ends the coordinator keeps the workspace's `.fount` folder and the
+files in `outbox/` at `jobs/<job id>/outbox/`, a draft reply's files. The
+worker's Files are reference a job only reads: a change or new file under
+`files/` is an output too, at `jobs/<job id>/outbox/<path under files/>`,
+unless the job put an outbox file there itself. An outbox file that is a file
+the job was given names it in `jobs/<job id>/outbox.json`: the one with its
+bytes (`same`), or else the one with its name, a ` v<n>` aside, preferring
+the job's own thread, then `files/`. An unchanged copy of the thread's own
+file isn't attached; the reply's Changes list says of each file it carries
+whether it's `changed`, `new` or an `unchanged` Context file. `scratch/` is
+thrown away, and any other change, an input's, is dropped and counted. A
+thread's turn lists the job's outbox; a turn from before this lists its
+proposals as files, a pending one by its kept
+`jobs/<job id>/proposed/<path>`. A sent reply becomes the thread's next
 message folder, `<nn> <date> Reply/`, with `message.md` as sent and its files
 under `attachments/`.
 

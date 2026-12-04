@@ -6,63 +6,74 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
-// A finished turn's undecided proposal keeps the thread in review, after any
-// reply; a draft reply comes first.
-func TestAPendingProposalIsReview(t *testing.T) {
-	turn := threadEntry{Kind: entryTurn, JobID: "j_1", State: turnDone, Proposed: []string{"files/a.xlsx", "files/b.md"}}
+// Only a draft reply puts a thread in review; an older turn's proposals
+// don't. A reply that went with outputs is Idle.
+func TestOnlyADraftIsReview(t *testing.T) {
+	turn := threadEntry{Kind: entryTurn, JobID: "j_1", State: turnDone, Outputs: []string{"jobs/j_1/outbox/a.xlsx"}, Proposed: []string{"files/b.md"}}
 	th := &threadRecord{Entries: []threadEntry{turn}}
 	th.finish(1, time.Now())
-	if th.Status != StatusReview || th.review() != reviewChanges || th.summary().Review != reviewChanges || th.header().Review != reviewChanges {
-		t.Fatalf("status %s, review %q", th.Status, th.review())
+	if th.Status != StatusIdle || th.review() != "" || th.sentOutputs() {
+		t.Fatalf("no draft: %s %q", th.Status, th.review())
 	}
-	data, _ := json.Marshal(th.summary())
-	if !bytes.Contains(data, []byte(`"status":"review","review":"changes"`)) {
-		t.Fatalf("summary %s", data)
-	}
-
-	th.Entries[0].Decided = map[string]string{"files/a.xlsx": proposalAccepted}
+	th.Entries = append(th.Entries, threadEntry{Kind: entryDraft, JobID: "j_1", Draft: &draftEntry{State: draftPending, Files: turn.Outputs}})
 	th.finish(2, time.Now())
-	if th.Status != StatusReview {
-		t.Fatalf("one of two decided: %s", th.Status)
-	}
-	th.Entries = append(th.Entries, threadEntry{Kind: entryDraft, JobID: "j_1", Draft: &draftEntry{State: draftPending}})
-	th.finish(3, time.Now())
-	if th.Status != StatusReview || th.review() != reviewReply {
+	if th.Status != StatusReview || th.review() != reviewReply || th.summary().Review != reviewReply || th.header().Review != reviewReply {
 		t.Fatalf("with a draft: %s %q", th.Status, th.review())
 	}
 	th.Entries[1].Draft.State = draftSent
-	th.Entries[0].Decided["files/b.md"] = proposalDiscarded
-	th.finish(4, time.Now())
-	if th.Status != StatusIdle || th.review() != "" {
-		t.Fatalf("all decided: %s %q", th.Status, th.review())
+	th.finish(3, time.Now())
+	if th.Status != StatusIdle || th.review() != "" || !th.sentOutputs() {
+		t.Fatalf("sent: %s %q", th.Status, th.review())
 	}
-	data, _ = json.Marshal(th.summary())
+	data, _ := json.Marshal(th.summary())
 	if bytes.Contains(data, []byte(`"review"`)) {
 		t.Fatalf("an idle summary says review: %s", data)
 	}
-
-	// A live turn's proposals aren't anyone's to decide yet.
-	live := &threadRecord{Entries: []threadEntry{{Kind: entryTurn, State: turnLive, Proposed: []string{"files/a.xlsx"}}}}
-	if s := live.status(); s != StatusIdle {
-		t.Fatalf("a live turn's proposal: %s", s)
+	// A later turn with no outputs is the latest.
+	th.Entries = append(th.Entries, threadEntry{Kind: entryTurn, JobID: "j_2", State: turnDone})
+	if th.sentOutputs() {
+		t.Fatal("the latest turn has no outputs")
 	}
 }
 
-func TestRenderBodyListsChangesAndTheLink(t *testing.T) {
-	got := renderBody("See [[files/q3.pdf?page=4]].\n", []string{"Q3 report v2.xlsx"},
-		[]changedFile{{Name: "ledger.xlsx", Summary: "changed"}, {Name: "notes.md"}}, "https://fount.sh/t#w_1/thr_2")
-	want := "See [1].\n\nAttached\n- Q3 report v2.xlsx\n\nChanges\n- ledger.xlsx: changed\n- notes.md\n\n" +
+func TestRenderBodyListsOutputsAndTheLink(t *testing.T) {
+	got := renderBody("See [[files/q3.pdf?page=4]].\n", []string{"Q3 report v2.xlsx", "notes.md", "guide.md"},
+		[]outputLine{{Name: "Q3 report v2.xlsx", Summary: "changed"}, {Name: "notes.md", Summary: "new"}, {Name: "guide.md", Summary: "unchanged"}}, "https://fount.sh/t#w_1/thr_2")
+	want := "See [1].\n\nAttached\n- Q3 report v2.xlsx\n- notes.md\n- guide.md\n\nChanges\n- Q3 report v2.xlsx: changed\n- notes.md: new\n- guide.md: unchanged\n\n" +
 		"Sources\n[1] q3.pdf, page 4\n\nOpen in Fount: https://fount.sh/t#w_1/thr_2\n"
 	if got != want {
 		t.Fatalf("body\n%q\nwant\n%q", got, want)
 	}
 	if got := renderBody("Done.", nil, nil, ""); got != "Done.\n" {
 		t.Fatalf("bare body %q", got)
+	}
+}
+
+func TestOutputLinesSayWhatEachFileIs(t *testing.T) {
+	out := "jobs/j_1/outbox/"
+	saved := "jobs/j_1/drafts/d_1/2/memo.md"
+	d := &draftEntry{
+		Files: []string{out + "report.xlsx", out + "guide.md", out + "new.md", saved},
+		FileHashes: map[string]string{
+			out + "report.xlsx": "h2", out + "guide.md": "g1", out + "new.md": "n1", saved: "m2",
+		},
+		Sources: map[string]outboxSource{
+			out + "report.xlsx": {Path: "threads/1 Q3/01 x/report.xlsx", SHA256: "h1"},
+			out + "guide.md":    {Path: "files/guide.md", SHA256: "g1", Same: true},
+			out + "memo.md":     {Path: "files/memo.md", SHA256: "m1", Same: true},
+		},
+		Edits: []draftEdit{{DraftRev: 2, From: out + "memo.md", Path: saved}},
+	}
+	got := d.outputLines([]string{"report v2.xlsx", "guide.md", "new.md", "memo.md"})
+	want := []outputLine{{"report v2.xlsx", "changed"}, {"guide.md", "unchanged"}, {"new.md", "new"}, {"memo.md", "changed"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("lines %v, want %v", got, want)
 	}
 }
 
@@ -97,44 +108,71 @@ func TestOutputsAreVersionNamedOnTheirThread(t *testing.T) {
 	}
 }
 
-// A mail job's reply, sent by the agent, carries its outputs by version, lists
-// the changes it proposed without attaching them, and links the thread; the
-// thread stays in review until each change is decided.
-func TestAnAgentsReplyListsItsChangesAndLeavesThemInReview(t *testing.T) {
+// A mail job's reply, sent by the agent, carries its outputs and says what
+// each is: an edit of the email's message, a Context file it wrote, and an
+// unchanged copy of a Context file. An unchanged copy of the thread's own
+// file stays out. The thread is Idle, and asks a device that hasn't read it
+// to look at the outputs.
+func TestAnAgentsReplyListsItsOutputsUntilRead(t *testing.T) {
 	r := newAgentSendRig(t)
+	if err := r.c.PutFile(r.w.ID, "files/guide.md", []byte("how we close")); err != nil {
+		t.Fatal(err)
+	}
 	r.runner.mu.Lock()
 	r.runner.act = func(ws string) {
-		os.WriteFile(filepath.Join(ws, "outbox", "total.md"), []byte("total: 42"), fileMode)
+		msgs, _ := filepath.Glob(filepath.Join(ws, "threads", "*", "01 *", "message.md"))
+		for _, m := range msgs {
+			data, _ := os.ReadFile(m)
+			os.WriteFile(filepath.Join(ws, "outbox", "message.md"), data, fileMode)
+			os.WriteFile(filepath.Join(ws, "outbox", "message v2.md"), append(data, "noted\n"...), fileMode)
+		}
+		guide, _ := os.ReadFile(filepath.Join(ws, "files", "guide.md"))
+		os.WriteFile(filepath.Join(ws, "outbox", "guide.md"), guide, fileMode)
 		os.WriteFile(filepath.Join(ws, "files", "ledger.md"), []byte("ledger"), fileMode)
 	}
 	r.runner.mu.Unlock()
 	th, d := r.replied("Q3 close")
-	if d.State != draftSent || !d.ByAgent || len(d.Names) != 0 {
+	if d.State != draftSent || !d.ByAgent {
 		t.Fatalf("reply %+v", d)
+	}
+	job := mailJobIDOf(t, th)
+	out := "jobs/" + job + "/outbox/"
+	if want := []string{out + "guide.md", out + "ledger.md", out + "message v2.md"}; !slices.Equal(d.Files, want) {
+		t.Fatalf("the reply's files %v, want %v", d.Files, want)
 	}
 	r.pass()
 	raw := strings.ReplaceAll(string(r.send.raw[d.MessageID]), "=\r\n", "")
 	link := "Open in Fount: https://fount.sh/t#" + r.w.ID + "/" + th.ID
-	for _, want := range []string{"Attached\r\n- total.md", "Changes\r\n- ledger.md: new", link} {
+	for _, want := range []string{"Changes\r\n- guide.md: unchanged\r\n- ledger.md: new\r\n- message v2.md: changed", `filename="ledger.md"`, link} {
 		if !strings.Contains(raw, want) {
 			t.Errorf("the reply lacks %q:\n%s", want, raw)
 		}
 	}
-	if strings.Contains(raw, `filename="ledger.md"`) {
-		t.Errorf("a change was attached:\n%s", raw)
+	if data, _ := r.c.ReadFile(r.w.ID, prefixRoot+"files/ledger.md"); data != nil {
+		t.Errorf("the job wrote the worker's Files: %q", data)
 	}
-	th, _ = r.c.thread(anyDevice, r.w.ID, th.ID)
-	if th.Status != StatusReview || th.summary().Review != reviewChanges {
-		t.Fatalf("after the reply: %s %q", th.Status, th.summary().Review)
+
+	summary := func() ThreadSummary {
+		list, err := r.c.threads(anyDevice, r.w.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range list {
+			if s.ID == th.ID {
+				return s
+			}
+		}
+		t.Fatalf("no thread %s", th.ID)
+		return ThreadSummary{}
 	}
-	job := mailJobIDOf(t, th)
-	args, _ := json.Marshal(proposalArgs{JobID: job, Path: "files/ledger.md"})
-	res, err := r.c.applyThreadOp(anyDevice, r.w.ID, th.ID, opEnvelope{OpID: "op_discard", ThreadID: th.ID, BaseRevision: th.Revision, Kind: "discardProposal", Args: args})
-	if err != nil || !res.OK {
-		t.Fatalf("discard: %+v %v", res, err)
+	if s := summary(); s.Status != StatusIdle || !s.Unread || s.Review != reviewOutputs {
+		t.Fatalf("after the reply: %+v", s)
 	}
-	if th, _ = r.c.thread(anyDevice, r.w.ID, th.ID); th.Status != StatusIdle {
-		t.Fatalf("after the discard: %s", th.Status)
+	if res, err := r.c.applyMarkRead(anyDevice, r.w.ID, th.ID, opEnvelope{OpID: "op_read", ThreadID: th.ID, Kind: "markRead"}); err != nil || !res.OK {
+		t.Fatalf("markRead: %+v %v", res, err)
+	}
+	if s := summary(); s.Unread || s.Review != "" {
+		t.Fatalf("after reading: %+v", s)
 	}
 }
 

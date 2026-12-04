@@ -10,10 +10,11 @@ import (
 	"time"
 )
 
-// A reply carries what the agent put in outbox/ (§5.5, "The outbox"): a file
-// it made, and an email's attachment it moved in, which stays where it was and
-// names the version it is. Sent, the reply becomes the thread's next message
-// folder, with its text and files.
+// A reply carries what the agent put in outbox/ (§5.5, "The outbox"): files
+// it made, one it wrote under files/, and its edit of an email's attachment,
+// which names the attachment it came from. An unchanged copy of the
+// attachment stays out: it's in the thread already. Sent, the reply becomes
+// the thread's next message folder, with its text and files.
 func TestTheOutboxIsTheReplysFiles(t *testing.T) {
 	r := newSendRig(t, modeNotify)
 	r.runner.mu.Lock()
@@ -21,7 +22,8 @@ func TestTheOutboxIsTheReplysFiles(t *testing.T) {
 		msgs, _ := filepath.Glob(filepath.Join(ws, "threads", "*", "01 *"))
 		for _, m := range msgs {
 			data, _ := os.ReadFile(filepath.Join(m, intakeAttachment))
-			os.WriteFile(filepath.Join(ws, "outbox", "statement.csv"), data, fileMode)
+			os.WriteFile(filepath.Join(ws, "outbox", "copy.csv"), data, fileMode)
+			os.WriteFile(filepath.Join(ws, "outbox", "01-statement.csv"), append(data, "checked\n"...), fileMode)
 		}
 		os.WriteFile(filepath.Join(ws, "outbox", "total.md"), []byte("total: 42"), fileMode)
 		os.MkdirAll(filepath.Join(ws, "outbox", "sub"), dirMode)
@@ -56,23 +58,22 @@ func TestTheOutboxIsTheReplysFiles(t *testing.T) {
 	job := mailEntries(th)[0].JobID
 	out := "jobs/" + job + "/outbox/"
 	d := e.Draft
-	if want := []string{out + "statement.csv", out + "sub/total.md", out + "total.md"}; !slices.Equal(d.Files, want) {
+	if want := []string{out + "01-statement.csv", out + "helper.py", out + "sub/total.md", out + "total.md"}; !slices.Equal(d.Files, want) {
 		t.Fatalf("the draft's files %v, want %v", d.Files, want)
 	}
 	moved := "threads/1 Q3 close/" + msg + "/" + intakeAttachment
-	if src := d.Sources[out+"statement.csv"]; src.Path != moved || len(d.Sources) != 1 {
-		t.Fatalf("the moved attachment's source: %+v", d.Sources)
+	if src := d.Sources[out+"01-statement.csv"]; src.Path != moved || src.Same || len(d.Sources) != 1 {
+		t.Fatalf("the edited attachment's source: %+v", d.Sources)
 	}
-	// The move didn't delete: the attachment is still in its email's folder.
+	// The copy didn't delete: the attachment is still in its email's folder.
 	if _, err := r.c.ReadFile(r.w.ID, prefixRoot+moved); err != nil {
-		t.Fatalf("the moved attachment left its folder: %v", err)
+		t.Fatalf("the attachment left its folder: %v", err)
 	}
-	// A helper file under files/ is proposed, not sent.
-	if turn := th.Entries[len(th.Entries)-2]; turn.Kind != entryTurn || !slices.Equal(turn.Proposed, []string{"files/helper.py"}) {
+	if turn := th.Entries[len(th.Entries)-2]; turn.Kind != entryTurn || !slices.Contains(turn.Outputs, out+"copy.csv") || len(turn.Outputs) != 5 {
 		t.Fatalf("the turn %+v", turn)
 	}
 	view, _ := json.Marshal(th.view().Entries)
-	if !strings.Contains(string(view), `"path":"`+out+`statement.csv","source":"`+moved+`"`) {
+	if !strings.Contains(string(view), `"path":"`+out+`01-statement.csv","source":"`+moved+`"`) {
 		t.Fatalf("the draft's view: %s", view)
 	}
 
@@ -87,7 +88,7 @@ func TestTheOutboxIsTheReplysFiles(t *testing.T) {
 		t.Fatalf("the reply's folder %q, %d messages", sent.Folder, th.Messages)
 	}
 	dir := prefixRoot + "threads/1 Q3 close/" + reply + "/"
-	for name, want := range map[string]string{"attachments/total.md": "another total", "attachments/total (2).md": "total: 42", "attachments/statement.csv": ""} {
+	for name, want := range map[string]string{"attachments/total.md": "another total", "attachments/total (2).md": "total: 42", "attachments/01-statement.csv": "", "attachments/helper.py": "print(42)"} {
 		got, err := r.c.ReadFile(r.w.ID, dir+name)
 		if err != nil || want != "" && string(got) != want {
 			t.Errorf("%s: %q %v", name, got, err)
@@ -105,12 +106,12 @@ func TestTheOutboxIsTheReplysFiles(t *testing.T) {
 			out2 = m
 		}
 	}
-	if out2.Folder != dir || len(out2.Files) != 3 || !strings.HasPrefix(out2.Files[0].Path, dir+"attachments/") {
+	if out2.Folder != dir || len(out2.Files) != 4 || !strings.HasPrefix(out2.Files[0].Path, dir+"attachments/") {
 		t.Fatalf("the sent email's view: %+v", out2)
 	}
 	// The next job's thread.md lists the reply.
 	listing := string(threadListings(mustTree(t, r.c, r.w.ID), "")["threads/1 Q3 close/thread.md"])
-	if !strings.Contains(listing, "`"+reply+"/`: reply to dana@example.com") || !strings.Contains(listing, ", 3 attachments") {
+	if !strings.Contains(listing, "`"+reply+"/`: reply to dana@example.com") || !strings.Contains(listing, ", 4 attachments") {
 		t.Fatalf("thread.md:\n%s", listing)
 	}
 }

@@ -314,9 +314,7 @@ func (c *Coordinator) putFile(device, workerID, path string, data []byte) error 
 	})
 }
 
-// deleteFile removes a file from the worker's Files, root/files/. A job's
-// pending proposal for it stays; accepting it finds the base gone and asks,
-// as for any file changed since the job was given it.
+// deleteFile removes a file from the worker's Files, root/files/.
 func (c *Coordinator) deleteFile(device, workerID, path string) error {
 	if err := checkPath(path); err != nil {
 		return err
@@ -737,7 +735,11 @@ func (c *Coordinator) runJob(ctx context.Context, job Job, w Worker, spec JobSpe
 
 	result, runErr := c.cfg.Runner.Run(ctx, job.Runner, w.Account, dirs)
 	c.recordStep(job.ID, jobwire.ModeAgent, result)
-	results, collectErr := collect(dirs, given, job.ID)
+	thread := ""
+	if scope != nil {
+		thread = scope.thread
+	}
+	results, collectErr := collect(dirs, given, job.ID, thread)
 	if collectErr != nil {
 		results = &Results{Writes: map[string][]byte{
 			prefixJobs + job.ID + "/collect-error.txt": []byte(collectErr.Error()),
@@ -745,9 +747,9 @@ func (c *Coordinator) runJob(ctx context.Context, job Job, w Worker, spec JobSpe
 	}
 	noCredits := runErr == nil && result.ExitCode == exitNoCredits
 	if c.cancelled(job.ID) || noCredits {
-		// A cancelled job's outputs and proposals are dropped, as are those
-		// of one that stopped for credits, which runs again from the start;
-		// their logs are kept.
+		// A cancelled job's outputs are dropped, as are those of one that
+		// stopped for credits, which runs again from the start; their logs
+		// are kept.
 		results = &Results{Writes: map[string][]byte{}}
 	}
 	if scope != nil {

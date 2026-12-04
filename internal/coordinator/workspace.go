@@ -24,7 +24,7 @@ const (
 	prefixRoot  = "root/"
 	prefixFount = "fount/" // the workspace's .fount folder: sessions and transcripts
 	prefixIndex = "index/" // the kept index (§5.5), opaque
-	prefixJobs  = "jobs/"  // per job: the runner's events and stderr, proposed file versions, and its outbox
+	prefixJobs  = "jobs/"  // per job: the runner's events and stderr, and its outbox
 	// pathIndexed is rootDigest of the files the kept index was built from.
 	pathIndexed = "indexed"
 )
@@ -209,14 +209,17 @@ const (
 )
 
 // collect reads back what a job left and keeps only what a job may write
-// (§5.5): the workspace's .fount folder; outbox/, the reply's files, at
-// jobs/<job id>/outbox/; and each change or new file under files/ as a
-// proposal. scratch/ is thrown away, and so is the index, which only the
-// index step writes. Anything else the runner changed or added, an input, is
-// dropped and counted: threads/, instructions.md, memory.md, and anything
-// outside the worker root's folders.
-func collect(dirs JobDirs, given map[string]string, jobID string) (*Results, error) {
+// (§5.5): the workspace's .fount folder, and outbox/, the reply's files, at
+// jobs/<job id>/outbox/. The worker's Files are reference the job only reads,
+// so a change or new file under files/ is an output too, at its path under
+// files/, unless the job put a file of its own there. scratch/ is thrown
+// away, and so is the index, which only the index step writes. Anything else
+// the runner changed or added, an input, is dropped and counted: threads/,
+// instructions.md, memory.md, and anything outside the worker root's
+// folders. thread is the job's own thread folder (threads/<folder>/), or "".
+func collect(dirs JobDirs, given map[string]string, jobID, thread string) (*Results, error) {
 	r := &Results{Writes: map[string][]byte{}}
+	files := map[string][]byte{}
 	budget := &budget{}
 	err := walkFiles(dirs.Workspace, budget, func(rel string, data []byte) {
 		switch {
@@ -227,7 +230,7 @@ func collect(dirs JobDirs, given map[string]string, jobID string) (*Results, err
 		case strings.HasPrefix(rel, dirScratch):
 		case given[rel] == hashOf(data):
 		case strings.HasPrefix(rel, dirFiles):
-			r.Writes[prefixJobs+jobID+"/proposed/"+rel] = data
+			files[rel] = data
 		default:
 			r.Dropped = append(r.Dropped, rel)
 		}
@@ -235,10 +238,15 @@ func collect(dirs JobDirs, given map[string]string, jobID string) (*Results, err
 	if err != nil {
 		return nil, err
 	}
-	if err := keepBases(r, given, jobID); err != nil {
-		return nil, err
+	for rel, data := range files {
+		out := jobOutbox(jobID) + strings.TrimPrefix(rel, dirFiles)
+		if _, taken := r.Writes[out]; taken {
+			r.Dropped = append(r.Dropped, rel)
+			continue
+		}
+		r.Writes[out] = data
 	}
-	if err := keepOutboxSources(r, given, jobID); err != nil {
+	if err := keepOutboxSources(r, given, jobID, thread); err != nil {
 		return nil, err
 	}
 	return r, nil
@@ -248,36 +256,56 @@ func collect(dirs JobDirs, given map[string]string, jobID string) (*Results, err
 // files its draft carries until it's sent or discarded.
 func jobOutbox(jobID string) string { return prefixJobs + jobID + "/outbox/" }
 
-// outboxSourcesPath holds, for each outbox file whose bytes equal a file the
-// job was given, that file: a move in, or a copy (§5.5, "A move never
-// deletes in Cloud").
+// outboxSourcesPath holds, for each outbox file that is a file the job was
+// given, that file: a copy, edited or not (§5.5, "A move never deletes in
+// Cloud").
 func outboxSourcesPath(jobID string) string { return prefixJobs + jobID + "/outbox.json" }
 
 // outboxSource is the given file an outbox file is: its path in the worker
-// root and the version's hash.
+// root and the version's hash. Same says the outbox file's bytes are that
+// version's; otherwise it is an edited copy, by its name.
 type outboxSource struct {
 	Path   string `json:"path"`
 	SHA256 string `json:"sha256"`
+	Same   bool   `json:"same,omitempty"`
 }
 
-// keepOutboxSources records which given file each outbox file is, if any,
-// preferring the worker's Files, then the first path.
-func keepOutboxSources(r *Results, given map[string]string, jobID string) error {
-	byHash := map[string]string{}
+// keepOutboxSources records which given file each outbox file is, if any:
+// the one with the same bytes, or else the one with the same name, a
+// version's " v<n>" aside (sourceName). Either way it prefers the job's own
+// thread, then the worker's Files, then the first path.
+func keepOutboxSources(r *Results, given map[string]string, jobID, thread string) error {
+	rank := func(rel string) int {
+		switch {
+		case thread != "" && strings.HasPrefix(rel, thread):
+			return 0
+		case strings.HasPrefix(rel, dirFiles):
+			return 1
+		}
+		return 2
+	}
+	better := func(rel, cur string) bool {
+		return cmp.Or(cmp.Compare(rank(rel), rank(cur)), strings.Compare(rel, cur)) < 0
+	}
+	byHash, byName := map[string]string{}, map[string]string{}
 	for rel, hash := range given {
-		cur, ok := byHash[hash]
-		files, curFiles := strings.HasPrefix(rel, dirFiles), strings.HasPrefix(cur, dirFiles)
-		if !ok || files && !curFiles || files == curFiles && rel < cur {
+		if cur, ok := byHash[hash]; !ok || better(rel, cur) {
 			byHash[hash] = rel
+		}
+		name := sourceName(path.Base(rel))
+		if cur, ok := byName[name]; !ok || better(rel, cur) {
+			byName[name] = rel
 		}
 	}
 	sources := map[string]outboxSource{}
 	for p, data := range r.Writes {
-		if strings.HasPrefix(p, jobOutbox(jobID)) {
-			hash := hashOf(data)
-			if from, ok := byHash[hash]; ok {
-				sources[p] = outboxSource{Path: from, SHA256: hash}
-			}
+		if !strings.HasPrefix(p, jobOutbox(jobID)) {
+			continue
+		}
+		if from, ok := byHash[hashOf(data)]; ok {
+			sources[p] = outboxSource{Path: from, SHA256: given[from], Same: true}
+		} else if from, ok := byName[sourceName(path.Base(p))]; ok {
+			sources[p] = outboxSource{Path: from, SHA256: given[from]}
 		}
 	}
 	if len(sources) == 0 {
@@ -291,27 +319,22 @@ func keepOutboxSources(r *Results, given map[string]string, jobID string) error 
 	return nil
 }
 
-// basesPath holds, for each file a job proposed, the hash of the version it
-// was given, or "" for a new file: what Accept checks (threadops.go).
-func basesPath(jobID string) string { return prefixJobs + jobID + "/bases.json" }
+// sourceName is name as an edited copy is matched to its source: lower case,
+// without a trailing " v<n>" on its stem, as versionName adds.
+func sourceName(name string) string {
+	ext := path.Ext(name)
+	stem := strings.TrimSuffix(name, ext)
+	if stem == "" {
+		stem, ext = name, ""
+	}
+	if i := strings.LastIndex(stem, " v"); i > 0 && isDigits(stem[i+2:]) {
+		stem = stem[:i]
+	}
+	return strings.ToLower(stem + ext)
+}
 
-func keepBases(r *Results, given map[string]string, jobID string) error {
-	proposed := prefixJobs + jobID + "/proposed/"
-	bases := map[string]string{}
-	for p := range r.Writes {
-		if rel, ok := strings.CutPrefix(p, proposed); ok {
-			bases[rel] = given[rel]
-		}
-	}
-	if len(bases) == 0 {
-		return nil
-	}
-	data, err := json.Marshal(bases)
-	if err != nil {
-		return err
-	}
-	r.Writes[basesPath(jobID)] = data
-	return nil
+func isDigits(s string) bool {
+	return s != "" && strings.Trim(s, "0123456789") == ""
 }
 
 // collectIndex reads back the index the index step built.
