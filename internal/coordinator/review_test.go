@@ -13,12 +13,12 @@ import (
 )
 
 // Only a draft reply puts a thread in review; an older turn's proposals
-// don't. A reply that went with outputs is Idle.
+// don't. A reply that went is Idle.
 func TestOnlyADraftIsReview(t *testing.T) {
 	turn := threadEntry{Kind: entryTurn, JobID: "j_1", State: turnDone, Outputs: []string{"jobs/j_1/outbox/a.xlsx"}, Proposed: []string{"files/b.md"}}
 	th := &threadRecord{Entries: []threadEntry{turn}}
 	th.finish(1, time.Now())
-	if th.Status != StatusIdle || th.review() != "" || th.sentOutputs() {
+	if th.Status != StatusIdle || th.review() != "" {
 		t.Fatalf("no draft: %s %q", th.Status, th.review())
 	}
 	th.Entries = append(th.Entries, threadEntry{Kind: entryDraft, JobID: "j_1", Draft: &draftEntry{State: draftPending, Files: turn.Outputs}})
@@ -28,27 +28,69 @@ func TestOnlyADraftIsReview(t *testing.T) {
 	}
 	th.Entries[1].Draft.State = draftSent
 	th.finish(3, time.Now())
-	if th.Status != StatusIdle || th.review() != "" || !th.sentOutputs() {
+	if th.Status != StatusIdle || th.review() != "" {
 		t.Fatalf("sent: %s %q", th.Status, th.review())
 	}
 	data, _ := json.Marshal(th.summary())
 	if bytes.Contains(data, []byte(`"review"`)) {
 		t.Fatalf("an idle summary says review: %s", data)
 	}
-	// A later turn with no outputs is the latest.
-	th.Entries = append(th.Entries, threadEntry{Kind: entryTurn, JobID: "j_2", State: turnDone})
-	if th.sentOutputs() {
-		t.Fatal("the latest turn has no outputs")
+}
+
+// A thread started in Fount has no one to reply to, so no draft: its turn's
+// outputs still ask a device that hasn't read it to look, until the latest
+// finished turn has none.
+func TestATurnsOutputsAreReviewWithoutAReply(t *testing.T) {
+	c, r, w := newThreadCoordinator(t, `{"model":"m"}`)
+	tid := startThread(t, c, w, "op_1", "Write the report").ThreadID
+	r.release <- struct{}{}
+	waitThread(t, c, w, tid, "the job ends", func(th *threadRecord) bool { return th.Status == StatusIdle })
+	summary := func() ThreadSummary {
+		list, err := c.threads(anyDevice, w.ID)
+		if err != nil || len(list) != 1 {
+			t.Fatalf("list: %v %+v", err, list)
+		}
+		return list[0]
+	}
+	if s := summary(); !s.Unread || s.Review != reviewOutputs {
+		t.Fatalf("after the turn: %+v", s)
+	}
+	if res, err := c.applyMarkRead(anyDevice, w.ID, tid, opEnvelope{OpID: "op_read", ThreadID: tid, Kind: "markRead"}); err != nil || !res.OK {
+		t.Fatalf("markRead: %+v %v", res, err)
+	}
+	if s := summary(); s.Unread || s.Review != "" {
+		t.Fatalf("after reading: %+v", s)
+	}
+
+	err := c.change(w.ID, anyDevice, func(tr *Tree) error {
+		th, err := loadThread(tr, tid)
+		if err != nil {
+			return err
+		}
+		if has, err := th.hasOutputs(tr); err != nil || !has {
+			t.Errorf("the turn's outputs: %v %v", has, err)
+		}
+		th.Entries = append(th.Entries, threadEntry{Kind: entryTurn, JobID: "j_none", State: turnDone})
+		if has, err := th.hasOutputs(tr); err != nil || has {
+			t.Errorf("a later turn with none: %v %v", has, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
 func TestRenderBodyListsOutputsAndTheLink(t *testing.T) {
-	got := renderBody("See [[files/q3.pdf?page=4]].\n", []string{"Q3 report v2.xlsx", "notes.md", "guide.md"},
+	got := renderBody("See [[files/q3.pdf?page=4]].\n", nil,
 		[]outputLine{{Name: "Q3 report v2.xlsx", Summary: "changed"}, {Name: "notes.md", Summary: "new"}, {Name: "guide.md", Summary: "unchanged"}}, "https://fount.sh/t#w_1/thr_2")
-	want := "See [1].\n\nAttached\n- Q3 report v2.xlsx\n- notes.md\n- guide.md\n\nChanges\n- Q3 report v2.xlsx: changed\n- notes.md: new\n- guide.md: unchanged\n\n" +
+	want := "See [1].\n\nChanges\n- Q3 report v2.xlsx: changed\n- notes.md: new\n- guide.md: unchanged\n\n" +
 		"Sources\n[1] q3.pdf, page 4\n\nOpen in Fount: https://fount.sh/t#w_1/thr_2\n"
 	if got != want {
 		t.Fatalf("body\n%q\nwant\n%q", got, want)
+	}
+	if got := renderBody("Here.", []string{"a.md"}, nil, ""); got != "Here.\n\nAttached\n- a.md\n" {
+		t.Fatalf("a non-result body %q", got)
 	}
 	if got := renderBody("Done.", nil, nil, ""); got != "Done.\n" {
 		t.Fatalf("bare body %q", got)
@@ -147,6 +189,9 @@ func TestAnAgentsReplyListsItsOutputsUntilRead(t *testing.T) {
 		if !strings.Contains(raw, want) {
 			t.Errorf("the reply lacks %q:\n%s", want, raw)
 		}
+	}
+	if strings.Contains(raw, "Attached\r\n") {
+		t.Errorf("a result names its files twice:\n%s", raw)
 	}
 	if data, _ := r.c.ReadFile(r.w.ID, prefixRoot+"files/ledger.md"); data != nil {
 		t.Errorf("the job wrote the worker's Files: %q", data)

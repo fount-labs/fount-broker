@@ -567,8 +567,14 @@ func (c *Coordinator) threads(device, workerID string) ([]ThreadSummary, error) 
 			}
 			s := th.summary()
 			s.Unread = unread(reads, device, th)
-			if s.Review == "" && s.Unread && th.sentOutputs() {
-				s.Review = reviewOutputs
+			if s.Review == "" && s.Unread {
+				has, err := th.hasOutputs(t)
+				if err != nil {
+					return err
+				}
+				if has {
+					s.Review = reviewOutputs
+				}
 			}
 			out = append(out, s)
 		}

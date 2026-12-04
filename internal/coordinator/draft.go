@@ -354,7 +354,7 @@ func (c *Coordinator) resultDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *re
 		}
 		for _, p := range turn.Outputs {
 			src, ok := sources[p]
-			if ok && src.Same && th.Folder != "" && strings.HasPrefix(src.Path, th.rootThreadDir()) {
+			if th.inThread(src) {
 				continue
 			}
 			d.Files = append(d.Files, p)
@@ -467,16 +467,17 @@ func (c *Coordinator) buildDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *rep
 		files = append(files, outFile{Name: name, Data: data})
 		names = append(names, name)
 	}
-	var outputs []outputLine
+	// A result's files are named once, in its Changes list.
+	attached, outputs := names, []outputLine(nil)
 	if d.Content == draftContentResult {
-		outputs = d.outputLines(names)
+		attached, outputs = nil, d.outputLines(names)
 	}
 	parts := []string{sendKindReply, draftID, fmt.Sprint(d.DraftRev), fmt.Sprint(attempt)}
 	r := &sendRecord{
 		ID: c.sendID(th.WorkerID, parts...), Kind: sendKindReply, ThreadID: th.ID, DraftID: draftID,
 		DraftRev: d.DraftRev, Attempt: attempt, State: sendDraft, To: d.To,
 	}
-	text := renderBody(d.Text, names, outputs, c.openLink(th))
+	text := renderBody(d.Text, attached, outputs, c.openLink(th))
 	raw, err := c.buildOut(t, th, mb, r, parts, d.Subject, d.InReplyTo, d.References, text, files, now)
 	if err != nil {
 		return err

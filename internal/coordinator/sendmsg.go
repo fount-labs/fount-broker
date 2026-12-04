@@ -267,7 +267,8 @@ type outputLine struct {
 
 // renderBody is the agent's markdown as the email's text: each citation
 // [[path?page=N|alias]] becomes [n] over a Sources list, the files carried
-// are listed, and what each is, and the "Open in Fount" link closes it.
+// are listed, as attached or, a result's, in its Changes with what each is,
+// and the "Open in Fount" link closes it.
 func renderBody(markdown string, attached []string, changes []outputLine, link string) string {
 	text, sources := markCitations(markdown)
 	sections := []string{strings.TrimRight(text, " \t\n")}

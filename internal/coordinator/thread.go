@@ -256,7 +256,7 @@ func (th *threadRecord) status() ThreadStatus {
 
 // What a thread's summary and header say it asks the caller to look at,
 // their Review: a draft reply, which comes first, or, on a summary, the
-// outputs of a reply the caller's device hasn't read.
+// outputs of a turn the caller's device hasn't read.
 const (
 	reviewReply   = "reply"
 	reviewOutputs = "outputs"
@@ -270,21 +270,30 @@ func (th *threadRecord) review() string {
 	return ""
 }
 
-// sentOutputs says th's latest finished turn left outputs that went, or will
-// go, with a reply: its draft's files.
-func (th *threadRecord) sentOutputs() bool {
+// hasOutputs says th's latest finished turn left outputs, other than
+// unchanged copies of the thread's own files, whether or not a reply took
+// them.
+func (th *threadRecord) hasOutputs(t *Tree) (bool, error) {
 	for _, e := range slices.Backward(th.Entries) {
 		if e.Kind != entryTurn || e.State != turnDone {
 			continue
 		}
-		for _, d := range th.Entries {
-			if d.Kind == entryDraft && d.JobID == e.JobID && d.Draft != nil && len(d.Draft.Files) > 0 && d.Draft.State != draftDiscarded {
-				return true
-			}
+		if len(e.Outputs) == 0 {
+			return false, nil
 		}
-		return false
+		sources := map[string]outboxSource{}
+		if _, err := readJSON(t, outboxSourcesPath(e.JobID), &sources); err != nil {
+			return false, err
+		}
+		return slices.ContainsFunc(e.Outputs, func(p string) bool { return !th.inThread(sources[p]) }), nil
 	}
-	return false
+	return false, nil
+}
+
+// inThread says src is an unchanged copy of one of th's own files: it's in
+// the thread already, so a reply leaves it out.
+func (th *threadRecord) inThread(src outboxSource) bool {
+	return src.Same && th.Folder != "" && strings.HasPrefix(src.Path, th.rootThreadDir())
 }
 
 func (th *threadRecord) job(id string) *threadJob {
@@ -510,8 +519,8 @@ type ThreadSummary struct {
 	Revision uint64       `json:"revision"`
 	Status   ThreadStatus `json:"status"`
 	// Review is what the thread asks the caller to look at: "reply", a
-	// draft reply, or "outputs", the files a reply took or will take, when
-	// the caller's device hasn't read the thread. Absent otherwise.
+	// draft reply, or "outputs", the files its latest finished turn left,
+	// when the caller's device hasn't read the thread. Absent otherwise.
 	Review  string  `json:"review,omitempty"`
 	Subject string  `json:"subject"`
 	Preview *string `json:"preview"`

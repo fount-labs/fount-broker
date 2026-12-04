@@ -290,7 +290,8 @@ unfinished job first. `cancelJob` (`{"jobId"}`) stops a queued or running job
 and drops what it leaves. A turn opens when its job runs and ends done or
 failed with it. A thread is `review` only while a draft reply waits; a
 summary's `review` is `"reply"` then, or `"outputs"` when the caller's device
-hasn't read the thread and its latest finished turn's reply took files. A turn
+hasn't read the thread and its latest finished turn left outputs, an
+unchanged copy of the thread's own file aside. A turn
 asked for in Fount drafts no email; its
 view carries `canDraftReply: true` while `draftReply` (`{"jobId"}`) can make
 one, a reply held for approval in Fount (`JOB_RUNNING`, `NOT_FROM_APP`,
@@ -312,8 +313,8 @@ unless the job put an outbox file there itself. An outbox file that is a file
 the job was given names it in `jobs/<job id>/outbox.json`: the one with its
 bytes (`same`), or else the one with its name, a ` v<n>` aside, preferring
 the job's own thread, then `files/`. An unchanged copy of the thread's own
-file isn't attached; the reply's Changes list says of each file it carries
-whether it's `changed`, `new` or an `unchanged` Context file. `scratch/` is
+file isn't attached; the reply's Changes list names each file it carries,
+once, as `changed`, `new` or an `unchanged` Context file. `scratch/` is
 thrown away, and any other change, an input's, is dropped and counted. A
 thread's turn lists the job's outbox; a turn from before this lists its
 proposals as files, a pending one by its kept
