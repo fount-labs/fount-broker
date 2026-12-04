@@ -40,9 +40,9 @@ const (
 // ErrNoThread is a thread the worker doesn't have.
 var ErrNoThread = errors.New("no such thread")
 
-// ThreadStatus is thread-operations.md §3's, first match wins. A Cloud thread
-// has no drafts yet, so it is working, waiting on a question its job ended
-// on, held or idle.
+// ThreadStatus is thread-operations.md §3's, first match wins: working,
+// waiting on a question its job ended on, review while a draft reply or a
+// finished turn's file change waits for a decision, held or idle.
 type ThreadStatus string
 
 const (
@@ -245,13 +245,42 @@ func (th *threadRecord) status() ThreadStatus {
 	if slices.ContainsFunc(th.Entries, func(e threadEntry) bool { return e.Kind == entryQuestion && e.State == questionOpen }) {
 		return StatusWaiting
 	}
-	if th.pendingDraft() {
+	if th.pendingDraft() || th.pendingProposal() {
 		return StatusReview
 	}
 	if th.holding() {
 		return StatusHeld
 	}
 	return StatusIdle
+}
+
+// pendingProposal says a finished turn proposed a file change nobody has
+// accepted or discarded yet. A reply sent, by the agent or a person, leaves
+// it pending.
+func (th *threadRecord) pendingProposal() bool {
+	return slices.ContainsFunc(th.Entries, func(e threadEntry) bool {
+		return e.Kind == entryTurn && e.State == turnDone && slices.ContainsFunc(e.Proposed, func(p string) bool { return e.Decided[p] == "" })
+	})
+}
+
+// What a thread in review waits on, its summary's and header's Review: a
+// draft reply, which comes first, or only file changes.
+const (
+	reviewReply   = "reply"
+	reviewChanges = "changes"
+)
+
+// review is what th waits on while it is in review, or "".
+func (th *threadRecord) review() string {
+	switch {
+	case th.Status != StatusReview:
+		return ""
+	case th.pendingDraft():
+		return reviewReply
+	case th.pendingProposal():
+		return reviewChanges
+	}
+	return ""
 }
 
 func (th *threadRecord) job(id string) *threadJob {
@@ -491,8 +520,11 @@ type ThreadSummary struct {
 	Worker   string       `json:"worker"`
 	Revision uint64       `json:"revision"`
 	Status   ThreadStatus `json:"status"`
-	Subject  string       `json:"subject"`
-	Preview  *string      `json:"preview"`
+	// Review is what a thread in review waits on: "reply", a draft reply,
+	// or "changes", only file changes to accept or discard. Absent otherwise.
+	Review  string  `json:"review,omitempty"`
+	Subject string  `json:"subject"`
+	Preview *string `json:"preview"`
 	// UpdatedAt is epoch milliseconds.
 	UpdatedAt int64 `json:"updatedAt"`
 	// Unread says the caller's device hasn't read the thread at this
@@ -509,6 +541,8 @@ type ThreadHeader struct {
 	Worker   WorkerName   `json:"worker"`
 	Subject  string       `json:"subject"`
 	Status   ThreadStatus `json:"status"`
+	// Review is the summary's.
+	Review string `json:"review,omitempty"`
 	// ReplyMode and SignOff are the worker's (draft.go's replySettings).
 	ReplyMode    string   `json:"replyMode"`
 	SignOff      bool     `json:"signOff"`
@@ -614,7 +648,7 @@ type eventView struct {
 
 func (th *threadRecord) summary() ThreadSummary {
 	return ThreadSummary{
-		ID: th.ID, Worker: th.WorkerID, Revision: th.Revision, Status: th.Status, Subject: th.Subject,
+		ID: th.ID, Worker: th.WorkerID, Revision: th.Revision, Status: th.Status, Review: th.review(), Subject: th.Subject,
 		Preview: th.preview(), UpdatedAt: th.UpdatedAt.UnixMilli(),
 	}
 }
@@ -628,7 +662,7 @@ func (th *threadRecord) header() ThreadHeader {
 		rs.normalize()
 	}
 	return ThreadHeader{
-		ID: th.ID, Revision: th.Revision, Subject: th.Subject, Status: th.Status,
+		ID: th.ID, Revision: th.Revision, Subject: th.Subject, Status: th.Status, Review: th.review(),
 		ReplyMode: rs.Mode, SignOff: rs.SignOff, Participants: th.participantViews(), Viewers: []string{},
 	}
 }

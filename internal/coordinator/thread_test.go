@@ -316,7 +316,8 @@ func TestStartThreadRunsTheNoteAndRetriesByOpID(t *testing.T) {
 	}
 	r.release <- struct{}{}
 	th = waitThread(t, c, w, tid, "the job ends", func(th *threadRecord) bool { return th.Revision == 3 })
-	if kinds(th) != "note turn:done" || th.Status != StatusIdle || th.StatusAt != 3 {
+	// Its proposal waits for a decision.
+	if kinds(th) != "note turn:done" || th.Status != StatusReview || th.StatusAt != 3 {
 		t.Fatalf("finished: %s, %s at %d", kinds(th), th.Status, th.StatusAt)
 	}
 	if out := th.Entries[1].Outputs; len(out) != 1 || out[0] != "jobs/"+th.Jobs[0].ID+"/outbox/out.md" {
@@ -368,7 +369,7 @@ func TestANoteReplacesARunningJob(t *testing.T) {
 		t.Errorf("the note's prompt: %q", p)
 	}
 	r.release <- struct{}{}
-	th = waitThread(t, c, w, tid, "the note's job ends", func(th *threadRecord) bool { return th.Status == StatusIdle })
+	th = waitThread(t, c, w, tid, "the note's job ends", func(th *threadRecord) bool { return th.Status == StatusReview })
 	if kinds(th) != "note turn:cancelled note event:job_replaced turn:done" {
 		t.Fatalf("entries: %s", kinds(th))
 	}
@@ -427,7 +428,7 @@ func TestCancelJob(t *testing.T) {
 		t.Fatalf("cancel a queued job: %+v", res)
 	}
 	r2.release <- struct{}{}
-	waitThread(t, c2, w2, first, "the first job ends", func(th *threadRecord) bool { return th.Status == StatusIdle })
+	waitThread(t, c2, w2, first, "the first job ends", func(th *threadRecord) bool { return th.Status == StatusReview })
 	time.Sleep(100 * time.Millisecond)
 	if th := readThread(t, c2, w2, second); kinds(th) != "note turn:cancelled" || th.Status != StatusIdle || r2.started() != 1 {
 		t.Fatalf("the cancelled queued job: %s, %s, %d started", kinds(th), th.Status, r2.started())
@@ -441,6 +442,9 @@ func TestAcceptAndDiscardAProposal(t *testing.T) {
 	th := waitThread(t, c, w, tid, "the job ends", func(th *threadRecord) bool { return th.Revision == 3 })
 	first := th.Jobs[0].ID
 	report := proposalArgs{JobID: first, Path: "files/report.md"}
+	if th.Status != StatusReview || th.summary().Review != reviewChanges {
+		t.Fatalf("a turn's proposal waits, the thread is %s %q", th.Status, th.summary().Review)
+	}
 
 	res := threadOp(t, c, w, tid, "op_2", 3, "acceptProposal", report)
 	if !res.OK || res.Revision != 4 {
@@ -468,7 +472,8 @@ func TestAcceptAndDiscardAProposal(t *testing.T) {
 	threadOp(t, c, w, tid, "op_4", 4, "sendNote", noteArgs{Text: "Add the totals"})
 	eventually(t, "the second job runs", func() bool { return r.started() == 2 })
 	r.release <- struct{}{}
-	th = waitThread(t, c, w, tid, "the second job ends", func(th *threadRecord) bool { return th.Status == StatusIdle })
+	// Its proposal waits for a decision, so the thread is in review.
+	th = waitThread(t, c, w, tid, "the second job ends", func(th *threadRecord) bool { return th.Status == StatusReview })
 	second := th.Jobs[1].ID
 	if th.Entries[len(th.Entries)-1].Proposed[0] != "files/report.md" {
 		t.Fatalf("the second job proposed %v", th.Entries[len(th.Entries)-1].Proposed)
@@ -495,6 +500,9 @@ func TestAcceptAndDiscardAProposal(t *testing.T) {
 	th = readThread(t, c, w, tid)
 	if got := th.display(rev)[0].(turnView).Files[1]; got.Note != "Discarded" || got.Proposal != "" {
 		t.Errorf("the discarded turn shows %+v", got)
+	}
+	if th.Status != StatusIdle {
+		t.Errorf("every proposal decided, the thread is %s", th.Status)
 	}
 	if _, err := c.applyThreadOp(anyDevice, w.ID, tid, opEnvelope{OpID: "op_7", ThreadID: tid, Kind: "acceptProposal", Args: json.RawMessage(`{"jobId":"` + second + `","path":"other.md"}`)}); !errors.Is(err, ErrInvalid) {
 		t.Errorf("a file the job never proposed: %v", err)
