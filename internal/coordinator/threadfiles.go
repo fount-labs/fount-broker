@@ -138,7 +138,8 @@ func codeSpan(s string) string {
 
 // writeReplyFolder makes a reply just approved its message folder in the
 // thread, "<nn> <date> Reply": message.md as sent and its files under
-// attachments/, each under its own name, numbered when two share one.
+// attachments/, each under the name the email gave it, numbered when two
+// share one.
 func writeReplyFolder(t *Tree, th *threadRecord, d *draftEntry, now time.Time) error {
 	if d.Folder != "" || th.Folder == "" {
 		return nil
@@ -158,7 +159,7 @@ func writeReplyFolder(t *Tree, th *threadRecord, d *draftEntry, now time.Time) e
 		if err != nil {
 			return err
 		}
-		name := uniqueName(path.Base(p), taken)
+		name := uniqueName(d.sentName(p), taken)
 		if err := t.Write(dir+"attachments/"+name, data); err != nil {
 			return err
 		}

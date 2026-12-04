@@ -62,6 +62,10 @@ type draftEntry struct {
 	Files      []string                `json:"files,omitempty"`
 	FileHashes map[string]string       `json:"fileHashes,omitempty"`
 	Sources    map[string]outboxSource `json:"sources,omitempty"`
+	// Names are the names the email carries files under where they aren't
+	// their own, by path: a later version of a file sent before on the
+	// thread, "Q3 report v2.xlsx" (versionName).
+	Names map[string]string `json:"names,omitempty"`
 	// Folder is the reply's message folder in the thread once it's sent
 	// (threadfiles.go), and SentFiles its files there, by tree path.
 	Folder     string   `json:"folder,omitempty"`
@@ -434,6 +438,7 @@ func (c *Coordinator) agentSend(t *Tree, th *threadRecord, e *threadEntry, rev u
 func (c *Coordinator) buildDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *replySettings, draftID string, d *draftEntry, attempt int, now time.Time) error {
 	var files []outFile
 	var names []string
+	d.FileHashes, d.Names = nil, nil
 	for _, p := range d.Files {
 		data, err := t.Read(p)
 		if errors.Is(err, ErrNotFound) {
@@ -442,14 +447,25 @@ func (c *Coordinator) buildDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *rep
 		if err != nil {
 			return err
 		}
-		files = append(files, outFile{Name: path.Base(p), Data: data})
-		names = append(names, path.Base(p))
+		if d.FileHashes == nil {
+			d.FileHashes = map[string]string{}
+		}
+		d.FileHashes[p] = sha256Hex(data)
+		name := th.versionName(draftID, path.Base(p), d.FileHashes[p])
+		if name != path.Base(p) {
+			if d.Names == nil {
+				d.Names = map[string]string{}
+			}
+			d.Names[p] = name
+		}
+		files = append(files, outFile{Name: name, Data: data})
+		names = append(names, name)
 	}
-	d.FileHashes = nil
-	if len(files) > 0 {
-		d.FileHashes = map[string]string{}
-		for i, p := range d.Files {
-			d.FileHashes[p] = sha256Hex(files[i].Data)
+	var changes []changedFile
+	if d.Content == draftContentResult {
+		var err error
+		if changes, err = th.changesOf(t, th.entry(draftID).JobID); err != nil {
+			return err
 		}
 	}
 	parts := []string{sendKindReply, draftID, fmt.Sprint(d.DraftRev), fmt.Sprint(attempt)}
@@ -457,7 +473,7 @@ func (c *Coordinator) buildDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *rep
 		ID: c.sendID(th.WorkerID, parts...), Kind: sendKindReply, ThreadID: th.ID, DraftID: draftID,
 		DraftRev: d.DraftRev, Attempt: attempt, State: sendDraft, To: d.To,
 	}
-	text := renderBody(d.Text, names)
+	text := renderBody(d.Text, names, changes, c.openLink(th))
 	raw, err := c.buildOut(t, th, mb, r, parts, d.Subject, d.InReplyTo, d.References, text, files, now)
 	if err != nil {
 		return err
@@ -468,6 +484,78 @@ func (c *Coordinator) buildDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *rep
 	d.To, d.SendID, d.MessageID, d.Hash = r.To, r.ID, r.MessageID, r.Hash
 	d.Binding = binding(r.To, d.Files, files, r.Hash)
 	return nil
+}
+
+// sentName is the name d's email carries the file at p under.
+func (d *draftEntry) sentName(p string) string {
+	return cmp.Or(d.Names[p], path.Base(p))
+}
+
+// versionName is the name a reply, draftID, sends a file named name with
+// bytes hash under: name itself the first time, then "<stem> v<n><ext>",
+// where n counts the different bytes sent under name on th before it.
+// Bytes sent before keep their version's number.
+func (th *threadRecord) versionName(draftID, name, hash string) string {
+	var sent []string
+	for _, e := range th.Entries {
+		if e.ID == draftID {
+			break
+		}
+		if e.Kind != entryDraft || e.Draft == nil || e.Draft.State != draftSent {
+			continue
+		}
+		for _, p := range e.Draft.Files {
+			if h := e.Draft.FileHashes[p]; strings.EqualFold(path.Base(p), name) && !slices.Contains(sent, h) {
+				sent = append(sent, h)
+			}
+		}
+	}
+	n := slices.Index(sent, hash) + 1
+	if n == 0 {
+		n = len(sent) + 1
+	}
+	if n == 1 {
+		return name
+	}
+	ext := path.Ext(name)
+	stem := strings.TrimSuffix(name, ext)
+	if stem == "" {
+		stem, ext = name, ""
+	}
+	return fmt.Sprintf("%s v%d%s", stem, n, ext)
+}
+
+// changesOf is what jobID's turn proposed, as its reply lists them: each
+// file's name and whether it's new or changed, from the version the job was
+// given (bases.json). A discarded proposal is no change.
+func (th *threadRecord) changesOf(t *Tree, jobID string) ([]changedFile, error) {
+	i := th.lastTurn(jobID)
+	if jobID == "" || i < 0 || len(th.Entries[i].Proposed) == 0 {
+		return nil, nil
+	}
+	turn := th.Entries[i]
+	bases, err := loadBases(t, jobID)
+	if err != nil {
+		return nil, err
+	}
+	var out []changedFile
+	for _, p := range turn.Proposed {
+		if turn.Decided[p] == proposalDiscarded {
+			continue
+		}
+		summary := "changed"
+		if base, ok := bases[p]; ok && base == "" {
+			summary = "new"
+		}
+		out = append(out, changedFile{Name: path.Base(p), Summary: summary})
+	}
+	return out, nil
+}
+
+// openLink is a reply's "Open in Fount" link to th: ids only, in the
+// fragment, which the page never sends to its server.
+func (c *Coordinator) openLink(th *threadRecord) string {
+	return c.cfg.OpenBase + "/t#" + th.WorkerID + "/" + th.ID
 }
 
 // binding is the hash an email approval is bound to (m4 §3.3): the
@@ -645,7 +733,7 @@ func draftViews(head entryHead, th *threadRecord, e threadEntry) []DisplayEntry 
 	}
 	var files []attachmentView
 	for _, p := range d.Files {
-		a := attachmentView{Name: path.Base(p), Path: p}
+		a := attachmentView{Name: d.sentName(p), Path: p}
 		if src, ok := d.Sources[p]; ok {
 			a.Source = src.Path
 		}
