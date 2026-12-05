@@ -12,7 +12,7 @@ import (
 
 // A reply carries what the agent put in outbox/ (§5.5, "The outbox"): files
 // it made, one it wrote under files/, and its edit of an email's attachment,
-// which names the attachment it came from. An unchanged copy of the
+// which names the attachment it came from. Its script isn't attached. An unchanged copy of the
 // attachment stays out: it's in the thread already. Sent, the reply becomes
 // the thread's next message folder, with its text and files.
 func TestTheOutboxIsTheReplysFiles(t *testing.T) {
@@ -29,6 +29,7 @@ func TestTheOutboxIsTheReplysFiles(t *testing.T) {
 		os.MkdirAll(filepath.Join(ws, "outbox", "sub"), dirMode)
 		os.WriteFile(filepath.Join(ws, "outbox", "sub", "total.md"), []byte("another total"), fileMode)
 		os.WriteFile(filepath.Join(ws, "files", "helper.py"), []byte("print(42)"), fileMode)
+		os.WriteFile(filepath.Join(ws, "files", "summary.md"), []byte("summary"), fileMode)
 	}
 	r.runner.mu.Unlock()
 	th, e := r.drafted()
@@ -58,7 +59,7 @@ func TestTheOutboxIsTheReplysFiles(t *testing.T) {
 	job := mailEntries(th)[0].JobID
 	out := "jobs/" + job + "/outbox/"
 	d := e.Draft
-	if want := []string{out + "01-statement.csv", out + "helper.py", out + "sub/total.md", out + "total.md"}; !slices.Equal(d.Files, want) {
+	if want := []string{out + "01-statement.csv", out + "sub/total.md", out + "summary.md", out + "total.md"}; !slices.Equal(d.Files, want) {
 		t.Fatalf("the draft's files %v, want %v", d.Files, want)
 	}
 	moved := "threads/1 Q3 close/" + msg + "/" + intakeAttachment
@@ -88,7 +89,7 @@ func TestTheOutboxIsTheReplysFiles(t *testing.T) {
 		t.Fatalf("the reply's folder %q, %d messages", sent.Folder, th.Messages)
 	}
 	dir := prefixRoot + "threads/1 Q3 close/" + reply + "/"
-	for name, want := range map[string]string{"attachments/total.md": "another total", "attachments/total (2).md": "total: 42", "attachments/01-statement.csv": "", "attachments/helper.py": "print(42)"} {
+	for name, want := range map[string]string{"attachments/total.md": "another total", "attachments/total (2).md": "total: 42", "attachments/01-statement.csv": "", "attachments/summary.md": "summary"} {
 		got, err := r.c.ReadFile(r.w.ID, dir+name)
 		if err != nil || want != "" && string(got) != want {
 			t.Errorf("%s: %q %v", name, got, err)
