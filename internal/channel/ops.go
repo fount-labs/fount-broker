@@ -82,6 +82,8 @@ func checkRequest(method, target string) (*url.URL, error) {
 				ok = method == http.MethodPost
 			case len(seg) > 8 && seg[3] == "threads" && threadID.MatchString(seg[4]) && seg[5] == "drafts" && entryID.MatchString(seg[6]) && seg[7] == "files":
 				ok, draftRev = method == http.MethodPut, true
+			case len(seg) == 5 && seg[3] == "uploads":
+				ok = method == http.MethodPut
 			case len(seg) == 4 && seg[3] == "files":
 				ok, listing = method == http.MethodGet, true
 			case len(seg) > 4 && seg[3] == "files":

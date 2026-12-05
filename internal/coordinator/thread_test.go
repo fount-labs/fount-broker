@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -24,6 +25,8 @@ import (
 type threadRunner struct {
 	mu      sync.Mutex
 	prompts []string
+	// threads is each job's files under threads/, workspace-relative.
+	threads [][]string
 	release chan struct{}
 	stopped chan struct{}
 }
@@ -38,8 +41,17 @@ func (r *threadRunner) Run(ctx context.Context, _, _ string, job JobDirs) (RunRe
 	}
 	var rj runnerJob
 	json.Unmarshal(data, &rj)
+	var seen []string
+	filepath.WalkDir(filepath.Join(job.Workspace, "threads"), func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			rel, _ := filepath.Rel(job.Workspace, p)
+			seen = append(seen, filepath.ToSlash(rel))
+		}
+		return nil
+	})
 	r.mu.Lock()
 	r.prompts = append(r.prompts, rj.Prompt)
+	r.threads = append(r.threads, seen)
 	r.mu.Unlock()
 	os.WriteFile(filepath.Join(job.Workspace, "outbox", "out.md"), []byte("done"), fileMode)
 	os.WriteFile(filepath.Join(job.Workspace, "files", "report.md"), []byte("report: "+rj.Prompt), fileMode)

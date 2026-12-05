@@ -63,7 +63,7 @@ type listedMessage struct {
 }
 
 // messages are th's message folders in the worker root, in order: mail that
-// may run (held mail is in the record) and replies sent.
+// may run (held mail is in the record), notes with files and replies sent.
 func (th *threadRecord) messages(t *Tree) []listedMessage {
 	var out []listedMessage
 	for _, e := range th.Entries {
@@ -77,6 +77,9 @@ func (th *threadRecord) messages(t *Tree) []listedMessage {
 			at := time.UnixMilli(m.ReceivedAt).UTC()
 			line := "from " + cmp.Or(from, "an unknown sender") + ", " + at.Format("2006-01-02 15:04") + " UTC"
 			out = append(out, listedMessage{m.Folder, at, line + attachmentCount(t, prefixRoot+th.rootThreadDir()+m.Folder+"/attachments/")})
+		case e.Kind == entryNote && e.Folder != "":
+			line := "a note from you in Fount, " + e.At.UTC().Format("2006-01-02 15:04") + " UTC"
+			out = append(out, listedMessage{e.Folder, e.At, line + attachmentCount(t, prefixRoot+th.rootThreadDir()+e.Folder+"/attachments/")})
 		case e.Kind == entryDraft && e.Draft.Folder != "":
 			d := e.Draft
 			at := e.At
