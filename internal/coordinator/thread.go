@@ -119,9 +119,13 @@ type threadEntry struct {
 	Rev  uint64    `json:"rev"`
 	At   time.Time `json:"at"`
 	Kind string    `json:"kind"`
-	// A note's author and text, and the job it started.
-	Device string `json:"device,omitempty"`
-	Text   string `json:"text,omitempty"`
+	// A note's author and text, and the job it started; with files, its
+	// message folder in the thread and the files' worker-root paths
+	// (noteuploads.go).
+	Device string   `json:"device,omitempty"`
+	Text   string   `json:"text,omitempty"`
+	Folder string   `json:"folder,omitempty"`
+	Files  []string `json:"files,omitempty"`
 	// A turn's job, its state and, once it ends, the files it put in
 	// outbox/, by tree path (jobs/<job id>/outbox/…). A note names its job
 	// here too. Proposed and Decided are a turn's from before jobs only read
@@ -584,8 +588,9 @@ type entryHead struct {
 
 type noteView struct {
 	entryHead
-	Author string `json:"author"`
-	Text   string `json:"text"`
+	Author string           `json:"author"`
+	Text   string           `json:"text"`
+	Files  []attachmentView `json:"files,omitempty"`
 }
 
 // turnView is an agent turn: its steps and final text from the runner's turn
@@ -700,7 +705,11 @@ func (th *threadRecord) display(since uint64) []DisplayEntry {
 		switch e.Kind {
 		case entryNote:
 			head.Kind = "note"
-			out = append(out, noteView{entryHead: head, Author: "You", Text: e.Text})
+			v := noteView{entryHead: head, Author: "You", Text: e.Text}
+			for _, p := range e.Files {
+				v.Files = append(v.Files, attachmentView{Name: path.Base(p), Path: prefixRoot + p})
+			}
+			out = append(out, v)
 		case entryTurn:
 			head.Kind = "agent-turn"
 			v := turnView{

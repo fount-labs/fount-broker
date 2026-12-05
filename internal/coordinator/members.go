@@ -35,6 +35,7 @@ var opRoles = map[string]Role{
 	"GET /workers/{id}/threads/{tid}":           RoleReviewer,
 	"POST /workers/{id}/threads/{tid}/ops":      RoleReviewer,
 	"POST /workers/{id}/ops":                    RoleReviewer,
+	"PUT /workers/{id}/uploads/{name}":          RoleReviewer,
 	"GET /workers/{id}/mail":                    RoleReviewer,
 	"PUT /workers/{id}/mail":                    RoleAdmin,
 	"POST /teams":                               roleCaller,

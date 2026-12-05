@@ -25,6 +25,7 @@ func TestDesktopsRoutesPassTheChannel(t *testing.T) {
 		"{team}", "acct_acme",
 		"{invite}", "inv_1",
 		"{path...}", "root/a b.md",
+		"{name}", "a b.docx",
 	)
 	seen := 0
 	for key := range opRoles {

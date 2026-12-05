@@ -116,8 +116,8 @@ var unsupportedThreadOps = map[string]string{
 
 var unsupportedWorkerOps = map[string]string{}
 
-// noteArgs are sendNote's and startThread's. files is accepted and, as on
-// Desktop, unused.
+// noteArgs are sendNote's and startThread's: the note, and the uploads that
+// go with it (noteuploads.go).
 type noteArgs struct {
 	Text  string   `json:"text"`
 	Files []string `json:"files,omitempty"`
@@ -144,7 +144,7 @@ func (a noteArgs) check() error {
 		return fmt.Errorf("%w: at most %d files", ErrInvalid, maxNoteFiles)
 	}
 	for _, f := range a.Files {
-		if err := checkPath(f); err != nil {
+		if err := checkUploadPath(f); err != nil {
 			return err
 		}
 	}
@@ -379,7 +379,7 @@ func (c *Coordinator) applyThreadOp(device, workerID, threadID string, env opEnv
 		var ids []string
 		switch a := args.(type) {
 		case noteArgs:
-			ids, fx, err = c.sendNote(th, device, a, rev, now)
+			ids, fx, err = c.sendNote(t, th, device, a, rev, now)
 		case cancelArgs:
 			fx, err = cancelJob(th, a, rev)
 		case heldMailArgs:
@@ -424,8 +424,12 @@ func (c *Coordinator) applyThreadOp(device, workerID, threadID string, env opEnv
 // A note on a thread whose job waits on a question closes the question: the
 // note's job takes the session on, so the wait is never resumed. (Desktop
 // holds the note until the question is answered.)
-func (c *Coordinator) sendNote(th *threadRecord, device string, a noteArgs, rev uint64, now time.Time) ([]string, effects, error) {
+func (c *Coordinator) sendNote(t *Tree, th *threadRecord, device string, a noteArgs, rev uint64, now time.Time) ([]string, effects, error) {
 	text, err := noteText(a.Text)
+	if err != nil {
+		return nil, effects{}, err
+	}
+	files, err := readUploads(t, device, a.Files)
 	if err != nil {
 		return nil, effects{}, err
 	}
@@ -439,7 +443,12 @@ func (c *Coordinator) sendNote(th *threadRecord, device string, a noteArgs, rev 
 	if err != nil {
 		return nil, effects{}, err
 	}
-	note, err := th.push(rev, now, threadEntry{Kind: entryNote, Device: device, Text: text, JobID: jobID})
+	folder, paths, err := placeNoteFiles(t, th, device, text, files, now)
+	if err != nil {
+		return nil, effects{}, err
+	}
+	spec.Instruction = withFiles(spec.Instruction, paths)
+	note, err := th.push(rev, now, threadEntry{Kind: entryNote, Device: device, Text: text, JobID: jobID, Folder: folder, Files: paths})
 	if err != nil {
 		return nil, effects{}, err
 	}
@@ -525,6 +534,10 @@ func (c *Coordinator) startThread(t *Tree, workerID, device string, a noteArgs) 
 	if err != nil {
 		return nil, nil, effects{}, err
 	}
+	files, err := readUploads(t, device, a.Files)
+	if err != nil {
+		return nil, nil, effects{}, err
+	}
 	now := time.Now().UTC()
 	th := &threadRecord{
 		Schema: threadSchema, ID: id, WorkerID: workerID, Origin: "app", SessionID: session,
@@ -538,8 +551,13 @@ func (c *Coordinator) startThread(t *Tree, workerID, device string, a noteArgs) 
 	if th.Folder, err = newThreadFolder(t, th.Subject); err != nil {
 		return nil, nil, effects{}, err
 	}
+	folder, paths, err := placeNoteFiles(t, th, device, text, files, now)
+	if err != nil {
+		return nil, nil, effects{}, err
+	}
+	spec.Instruction = withFiles(spec.Instruction, paths)
 	const rev = 1
-	note, err := th.push(rev, now, threadEntry{Kind: entryNote, Device: device, Text: text, JobID: jobID})
+	note, err := th.push(rev, now, threadEntry{Kind: entryNote, Device: device, Text: text, JobID: jobID, Folder: folder, Files: paths})
 	if err != nil {
 		return nil, nil, effects{}, err
 	}
