@@ -3,6 +3,8 @@ package coordinator
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -30,6 +32,14 @@ func upload(t *testing.T, c *Coordinator, device string, w Worker, name, data st
 
 func TestANoteBringsItsFilesIntoTheThread(t *testing.T) {
 	c, r, w := newThreadCoordinator(t, `{"model":"m"}`)
+	// The job edits the lease where it is and saves a script beside it.
+	r.act = func(ws string) {
+		leases, _ := filepath.Glob(filepath.Join(ws, "threads", "*", "01 *", "attachments", "lease.docx"))
+		for _, l := range leases {
+			os.WriteFile(l, []byte("the lease, edited"), fileMode)
+			os.WriteFile(filepath.Join(filepath.Dir(l), "redline.py"), []byte("print(1)"), fileMode)
+		}
+	}
 	a := upload(t, c, anyDevice, w, "lease.docx", "the lease")
 	b := upload(t, c, anyDevice, w, "lease.docx", "another lease")
 	if !strings.HasPrefix(a, "uploads/up_") || !strings.HasSuffix(a, "/lease.docx") {
@@ -88,6 +98,29 @@ func TestANoteBringsItsFilesIntoTheThread(t *testing.T) {
 	}
 	r.release <- struct{}{}
 	waitThread(t, c, w, res.ThreadID, "the job ends", func(th *threadRecord) bool { return th.Status == StatusIdle })
+
+	// Its edit is an output, an edited copy of the attachment, which stays
+	// as it came; its script isn't.
+	th = readThread(t, c, w, th.ID)
+	var turn threadEntry
+	for _, e := range th.Entries {
+		if e.Kind == entryTurn {
+			turn = e
+		}
+	}
+	out := jobOutbox(turn.JobID)
+	if !slices.Equal(slices.Sorted(slices.Values(turn.Outputs)), []string{out + "lease.docx", out + "out.md", out + "report.md"}) {
+		t.Fatalf("the turn's outputs %v", turn.Outputs)
+	}
+	if data, _ := c.ReadFile(w.ID, out+"lease.docx"); string(data) != "the lease, edited" {
+		t.Errorf("the output %q", data)
+	}
+	if data, _ := c.ReadFile(w.ID, prefixRoot+dir+"attachments/lease.docx"); string(data) != "the lease" {
+		t.Errorf("the attachment changed: %q", data)
+	}
+	if has, err := th.hasOutputs(mustTree(t, c, w.ID)); !has || err != nil {
+		t.Errorf("the thread has no files to review: %v", err)
+	}
 
 	// A note on the thread takes the next folder.
 	n := upload(t, c, anyDevice, w, "notes.md", "more")

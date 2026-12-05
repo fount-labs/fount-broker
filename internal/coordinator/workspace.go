@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -38,11 +39,12 @@ const (
 	fileMode = 0o666
 )
 
-// The worker root's folders (§5.5): the worker's Files, the reply's files, and
-// a job's scratch space. outbox/ and scratch/ are never kept in the tree, so
-// every job starts with them empty.
+// The worker root's folders (§5.5): the worker's Files, its threads, the
+// reply's files, and a job's scratch space. outbox/ and scratch/ are never
+// kept in the tree, so every job starts with them empty.
 const (
 	dirFiles   = "files/"
+	dirThreads = "threads/"
 	dirOutbox  = "outbox/"
 	dirScratch = "scratch/"
 )
@@ -208,48 +210,102 @@ const (
 	maxFileBytes   = 512 << 20
 )
 
-// collect reads back what a job left and keeps only what a job may write
-// (§5.5): the workspace's .fount folder, and outbox/, the reply's files, at
-// jobs/<job id>/outbox/. The worker's Files are reference the job only reads,
-// so a change or new file under files/ is an output too, at its path under
-// files/, unless the job put a file of its own there. scratch/ is thrown
-// away, and so is the index, which only the index step writes. Anything else
-// the runner changed or added, an input, is dropped and counted: threads/,
-// instructions.md, memory.md, and anything outside the worker root's
-// folders. thread is the job's own thread folder (threads/<folder>/), or "".
+// collect reads back what a job left (§5.5): the workspace's .fount folder,
+// and the job's outputs, at jobs/<job id>/outbox/. Every file the job made or
+// changed is an output, wherever it wrote it, so the agent needn't know where
+// files go: what it put in outbox/ by its path there, one under files/ by its
+// path under files/, one in threads/ by its name, and any other by its path.
+// A name that's taken is numbered. What the job was given stays as it was, so
+// an edit of one is an edited copy. Never kept: scratch/, the index, which
+// only the index step writes, scripts and system clutter (notOutput), and the
+// inputs a job reads but can't change, which are dropped and counted:
+// instructions.md, memory.md, and the emails and listings in threads/.
+// thread is the job's own thread folder (threads/<folder>/), or "".
 func collect(dirs JobDirs, given map[string]string, jobID, thread string) (*Results, error) {
 	r := &Results{Writes: map[string][]byte{}}
-	files := map[string][]byte{}
+	made := map[string][]byte{}
 	budget := &budget{}
 	err := walkFiles(dirs.Workspace, budget, func(rel string, data []byte) {
 		switch {
 		case strings.HasPrefix(rel, fountDir+"/"):
 			r.Writes[prefixFount+strings.TrimPrefix(rel, fountDir+"/")] = data
-		case strings.HasPrefix(rel, dirOutbox):
-			r.Writes[jobOutbox(jobID)+strings.TrimPrefix(rel, dirOutbox)] = data
 		case strings.HasPrefix(rel, dirScratch):
 		case given[rel] == hashOf(data):
-		case strings.HasPrefix(rel, dirFiles):
-			files[rel] = data
-		default:
+		case notOutput(rel):
+		case isInput(rel):
 			r.Dropped = append(r.Dropped, rel)
+		case strings.HasPrefix(rel, dirOutbox):
+			r.Writes[jobOutbox(jobID)+strings.TrimPrefix(rel, dirOutbox)] = data
+		default:
+			made[rel] = data
 		}
 	}, &r.Dropped)
 	if err != nil {
 		return nil, err
 	}
-	for rel, data := range files {
-		out := jobOutbox(jobID) + strings.TrimPrefix(rel, dirFiles)
-		if _, taken := r.Writes[out]; taken {
-			r.Dropped = append(r.Dropped, rel)
-			continue
+	taken := map[string]bool{}
+	for p := range r.Writes {
+		if out, ok := strings.CutPrefix(p, jobOutbox(jobID)); ok {
+			taken[strings.ToLower(out)] = true
 		}
-		r.Writes[out] = data
 	}
-	if err := keepOutboxSources(r, given, jobID, thread); err != nil {
+	edited := map[string]string{}
+	for _, rel := range slices.Sorted(maps.Keys(made)) {
+		out := jobOutbox(jobID) + uniqueName(outputName(rel), taken)
+		r.Writes[out] = made[rel]
+		if _, ok := given[rel]; ok {
+			edited[out] = rel
+		}
+	}
+	if err := keepOutboxSources(r, given, edited, jobID, thread); err != nil {
 		return nil, err
 	}
 	return r, nil
+}
+
+// outputName is the path under the outbox of a file a job made or changed
+// outside outbox/.
+func outputName(rel string) string {
+	if rest, ok := strings.CutPrefix(rel, dirFiles); ok {
+		return rest
+	}
+	if strings.HasPrefix(rel, dirThreads) {
+		return path.Base(rel)
+	}
+	return rel
+}
+
+// isInput says rel is a file a job reads but can't change: the worker's
+// purpose and memory, which people write, and in threads/ the emails and the
+// listings, which the coordinator writes.
+func isInput(rel string) bool {
+	if rel == "instructions.md" || rel == "memory.md" {
+		return true
+	}
+	name := path.Base(rel)
+	return strings.HasPrefix(rel, dirThreads) && (name == "message.md" || name == "thread.md" || rel == dirThreads+"index.md")
+}
+
+// scriptExts are the kinds of file a script is. A job's scripts are how it
+// did the work, not what it hands back, so they're never an output.
+var scriptExts = []string{
+	".py", ".pyc", ".ipynb", ".sh", ".bash", ".zsh", ".js", ".mjs", ".cjs", ".ts",
+	".rb", ".pl", ".php", ".ps1", ".bat", ".cmd", ".r", ".lua",
+}
+
+// notOutput says rel is never an output, and not worth counting as dropped:
+// a script, or what tools leave behind (hidden files and folders, caches,
+// editors' lock and backup files).
+func notOutput(rel string) bool {
+	for _, part := range strings.Split(rel, "/") {
+		if strings.HasPrefix(part, ".") || part == "__pycache__" || part == "node_modules" {
+			return true
+		}
+	}
+	name := path.Base(rel)
+	lower := strings.ToLower(name)
+	return slices.Contains(scriptExts, path.Ext(lower)) || strings.HasPrefix(name, "~$") ||
+		strings.HasSuffix(name, "~") || lower == "thumbs.db" || lower == "desktop.ini"
 }
 
 // jobOutbox is where a job's outbox is kept in the tree, ending in "/": the
@@ -271,10 +327,11 @@ type outboxSource struct {
 }
 
 // keepOutboxSources records which given file each outbox file is, if any:
-// the one with the same bytes, or else the one with the same name, a
-// version's " v<n>" aside (sourceName). Either way it prefers the job's own
-// thread, then the worker's Files, then the first path.
-func keepOutboxSources(r *Results, given map[string]string, jobID, thread string) error {
+// the one with the same bytes, or else the one it's an edit of (edited), or
+// else the one with the same name, a version's " v<n>" aside (sourceName).
+// Bytes and names prefer the job's own thread, then the worker's Files, then
+// the first path.
+func keepOutboxSources(r *Results, given, edited map[string]string, jobID, thread string) error {
 	rank := func(rel string) int {
 		switch {
 		case thread != "" && strings.HasPrefix(rel, thread):
@@ -304,6 +361,8 @@ func keepOutboxSources(r *Results, given map[string]string, jobID, thread string
 		}
 		if from, ok := byHash[hashOf(data)]; ok {
 			sources[p] = outboxSource{Path: from, SHA256: given[from], Same: true}
+		} else if from, ok := edited[p]; ok {
+			sources[p] = outboxSource{Path: from, SHA256: given[from]}
 		} else if from, ok := byName[sourceName(path.Base(p))]; ok {
 			sources[p] = outboxSource{Path: from, SHA256: given[from]}
 		}

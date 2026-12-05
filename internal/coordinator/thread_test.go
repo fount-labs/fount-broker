@@ -27,6 +27,8 @@ type threadRunner struct {
 	prompts []string
 	// threads is each job's files under threads/, workspace-relative.
 	threads [][]string
+	// act, if set, is more work each job does in its workspace.
+	act     func(ws string)
 	release chan struct{}
 	stopped chan struct{}
 }
@@ -55,6 +57,12 @@ func (r *threadRunner) Run(ctx context.Context, _, _ string, job JobDirs) (RunRe
 	r.mu.Unlock()
 	os.WriteFile(filepath.Join(job.Workspace, "outbox", "out.md"), []byte("done"), fileMode)
 	os.WriteFile(filepath.Join(job.Workspace, "files", "report.md"), []byte("report: "+rj.Prompt), fileMode)
+	r.mu.Lock()
+	act := r.act
+	r.mu.Unlock()
+	if act != nil {
+		act(job.Workspace)
+	}
 	select {
 	case <-r.release:
 		return RunResult{}, nil
