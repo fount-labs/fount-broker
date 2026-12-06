@@ -5,7 +5,7 @@
 //
 // Coordinator to supervisor:
 //
-//	{"kind":"job","mode":"…","account":"…","credentials":{"license":"…"},"web":{"mode":"fetch","urls":[…]}}  body: fount-runner's job file, unread
+//	{"kind":"job","mode":"…","account":"…","credentials":{"license":"…"},"web":{"mode":"fetch","urls":[…]}}  body: fount-runner's job file
 //	{"kind":"workspace"}  body: the next piece of the workspace as a filetree stream; an empty body ends it
 //	{"kind":"index"}      the kept index, the same way
 //
@@ -24,7 +24,9 @@
 //	{"kind":"error","message":"…"}  in place of anything still to come
 //
 // The broker reads only the first frame. It keeps the credentials and the web
-// rule (package jobweb) for the job's own broker socket, adds the job's "id", and relays the rest unread. The
+// rule (package jobweb) for the job's own broker socket, reads the model route
+// (config.route) in the job file to know what the socket may reach (package
+// jobreach), adds the job's "id", and relays the rest unread. The
 // coordinator cancels a job by closing the connection.
 //
 // On a link a team's runner dialled in (launch plan work R2), the coordinator

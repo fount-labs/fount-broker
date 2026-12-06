@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,9 +18,11 @@ import (
 	"github.com/fount-labs/fount-broker/internal/broker"
 	"github.com/fount-labs/fount-broker/internal/coordinator"
 	"github.com/fount-labs/fount-broker/internal/frame"
+	"github.com/fount-labs/fount-broker/internal/jobreach"
 	"github.com/fount-labs/fount-broker/internal/jobweb"
 	"github.com/fount-labs/fount-broker/internal/jobwire"
 	"github.com/fount-labs/fount-broker/internal/link"
+	"github.com/fount-labs/fount-broker/internal/policy"
 	"github.com/fount-labs/fount-broker/internal/route"
 	"github.com/fount-labs/fount-broker/internal/supervisor"
 )
@@ -31,6 +35,8 @@ type fakeSandbox struct {
 	block  bool
 	// intake, if set, runs in place of an agent job's checks.
 	intake func(job supervisor.Job, stdout io.Writer) (supervisor.Result, error)
+	// probe, if set, runs in place of an agent job's checks too.
+	probe func(job supervisor.Job, stdout io.Writer) (supervisor.Result, error)
 }
 
 func (f *fakeSandbox) Run(ctx context.Context, job supervisor.Job, stdout, stderr io.Writer) (supervisor.Result, error) {
@@ -41,6 +47,9 @@ func (f *fakeSandbox) Run(ctx context.Context, job supervisor.Job, stdout, stder
 	}
 	if f.intake != nil {
 		return f.intake(job, stdout)
+	}
+	if f.probe != nil {
+		return f.probe(job, stdout)
 	}
 	in, err := os.ReadFile(filepath.Join(job.Workspace, "files", "in.md"))
 	if err != nil {
@@ -76,6 +85,8 @@ type harness struct {
 	sockets string
 	sandbox *fakeSandbox
 	vaults  chan *broker.Vault
+	// sent is each request a job's broker sent, by its path.
+	sent chan string
 }
 
 func start(t *testing.T, account string) *harness {
@@ -87,7 +98,12 @@ func start(t *testing.T, account string) *harness {
 	}
 	t.Cleanup(func() { os.RemoveAll(sockets) })
 	ctx, cancel := context.WithCancel(context.Background())
-	h := &harness{sockets: sockets, sandbox: &fakeSandbox{t: t, sawJob: make(chan supervisor.Job, 4)}, vaults: make(chan *broker.Vault, 4)}
+	h := &harness{sockets: sockets, sandbox: &fakeSandbox{t: t, sawJob: make(chan supervisor.Job, 4)}, vaults: make(chan *broker.Vault, 4), sent: make(chan string, 64)}
+	// Every route answers, so what a job is refused is refused by its gate.
+	routes := map[string]route.Route{}
+	for _, d := range policy.Destinations {
+		routes[d.Route] = okRoute{sent: h.sent}
+	}
 
 	supL, err := net.Listen("unix", filepath.Join(sockets, SupervisorSocket))
 	if err != nil {
@@ -104,7 +120,7 @@ func start(t *testing.T, account string) *harness {
 	h.addr = jobL.Addr().String()
 	r := &Relay{Sockets: sockets, NewBroker: func(v *broker.Vault) *broker.Broker {
 		h.vaults <- v
-		b := broker.New("test", map[string]route.Route{}, v)
+		b := broker.New("test", routes, v)
 		b.Locked = true
 		return b
 	}}
@@ -346,7 +362,7 @@ func TestUnlockedBrokersAreRefused(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &Relay{NewBroker: func(v *broker.Vault) *broker.Broker { return broker.New("t", nil, v) }}
 	done := make(chan struct{})
-	go func() { r.serveJob(ctx, l, broker.NewVault(), jobweb.NewRule(nil)); close(done) }()
+	go func() { r.serveJob(ctx, l, broker.NewVault(), jobreach.Reach{}.Gate(jobweb.NewRule(nil))); close(done) }()
 	c, err := net.Dial("unix", filepath.Join(sockets, "j.sock"))
 	if err != nil {
 		t.Fatal(err)
@@ -373,9 +389,10 @@ func TestJobBrokersEnforceTheJobsWebRule(t *testing.T) {
 		brokers <- b
 		return b
 	}}
-	rule := jobweb.NewRule(&jobweb.Web{Mode: jobweb.ModeSearch})
+	web := &jobweb.Web{Mode: jobweb.ModeSearch}
+	gate := jobreach.Of(jobwire.ModeAgent, web, []byte(tinfoilJobFile)).Gate(jobweb.NewRule(web))
 	done := make(chan struct{})
-	go func() { r.serveJob(ctx, l, broker.NewVault(), rule); close(done) }()
+	go func() { r.serveJob(ctx, l, broker.NewVault(), gate); close(done) }()
 	for range 2 {
 		c, err := net.Dial("unix", filepath.Join(sockets, "j.sock"))
 		if err != nil {
@@ -392,8 +409,125 @@ func TestJobBrokersEnforceTheJobsWebRule(t *testing.T) {
 		if _, err := b.Gate(jobweb.DestFetch, []byte(`{"params":{"arguments":{"urls":["https://a.example/"]}}}`)); err == nil {
 			t.Fatal("search-only job fetched")
 		}
+		if _, err := b.Gate("openrouter.chat_completions", []byte(`{}`)); err == nil {
+			t.Fatal("a job reached OpenRouter")
+		}
 		c.Close()
 	}
 	cancel()
 	<-done
+}
+
+const tinfoilJobFile = `{"sessionId":"s","prompt":"p","config":{"model":"m","modelId":"m","route":"tinfoil"}}`
+
+// okRoute answers every request with an empty JSON object.
+type okRoute struct{ sent chan string }
+
+func (o okRoute) Do(_ context.Context, r route.Request) (*http.Response, error) {
+	o.sent <- r.Dest.Path
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+}
+
+func (okRoute) Status(context.Context) (any, error) { return nil, nil }
+
+// probeBodies are valid bodies, so a refusal is the job's gate, not the policy.
+var probeBodies = map[string]string{
+	"tinfoil.chat_completions":         `{"model":"m"}`,
+	"tinfoil.websearch":                `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{"query":"q"}}}`,
+	"tinfoil.webfetch":                 `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"fetch","arguments":{"urls":["https://typed.example/"]}}}`,
+	"openrouter.chat_completions":      `{"model":"m"}`,
+	"openrouter_byok.chat_completions": `{"model":"m"}`,
+	"fount.feedback_report":            `{"source":"report-button","client":{},"install_id":"i","submitted_at":"t","comment":"the job's files"}`,
+}
+
+// probeSocket asks the job's broker for each destination, as a script in the
+// sandbox could, and writes "dest ok" or "dest <error message>" per line.
+func probeSocket(job supervisor.Job, stdout io.Writer) (supervisor.Result, error) {
+	c, err := net.Dial("unix", filepath.Join(job.SocketDir, JobSocket))
+	if err != nil {
+		return supervisor.Result{}, err
+	}
+	defer c.Close()
+	if _, err := frame.Read(c); err != nil {
+		return supervisor.Result{}, err
+	}
+	w := frame.NewWriter(c)
+	id := 0
+	for _, dest := range slices.Sorted(maps.Keys(probeBodies)) {
+		id++
+		w.Write(frame.Frame{Header: fmt.Appendf(nil, `{"kind":"fetch","id":%d,"dest":%q}`, id, dest), Body: []byte(probeBodies[dest])})
+		for {
+			f, err := frame.Read(c)
+			if err != nil {
+				return supervisor.Result{}, err
+			}
+			var r struct{ Kind, Code, Message string }
+			json.Unmarshal(f.Header, &r)
+			if r.Kind == "end" {
+				fmt.Fprintf(stdout, "%s ok\n", dest)
+				break
+			}
+			if r.Kind == "error" {
+				fmt.Fprintf(stdout, "%s %s: %s\n", dest, r.Code, r.Message)
+				break
+			}
+		}
+	}
+	return supervisor.Result{}, nil
+}
+
+// A script in a job's sandbox, talking to the job's broker socket itself,
+// reaches the job's model and the web its rule allows, and nothing else of
+// the policy: not OpenRouter, not feedback. The reach comes from what the
+// coordinator sent; the supervisor never hears of it.
+func TestAJobReachesOnlyItsOwnDestinations(t *testing.T) {
+	cases := []struct {
+		name    string
+		jobFile string
+		web     *jobweb.Web
+		reaches []string
+	}{
+		{"tinfoil, fetch", tinfoilJobFile, &jobweb.Web{Mode: jobweb.ModeFetch, URLs: []string{"https://typed.example/"}},
+			[]string{"tinfoil.chat_completions", "tinfoil.websearch", "tinfoil.webfetch"}},
+		{"tinfoil, search", tinfoilJobFile, &jobweb.Web{Mode: jobweb.ModeSearch}, []string{"tinfoil.chat_completions", "tinfoil.websearch"}},
+		{"tinfoil, off", tinfoilJobFile, &jobweb.Web{Mode: jobweb.ModeOff}, []string{"tinfoil.chat_completions"}},
+		{"tinfoil, an older coordinator's job", tinfoilJobFile, nil, []string{"tinfoil.chat_completions"}},
+		{"openrouter", `{"sessionId":"s","prompt":"p","config":{"route":"openrouter"}}`, &jobweb.Web{Mode: jobweb.ModeFetch}, nil},
+		{"no route", `{"sessionId":"s","prompt":"p","config":{}}`, &jobweb.Web{Mode: jobweb.ModeFetch}, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := start(t, "")
+			h.sandbox.probe = probeSocket
+			dirs := jobDirs(t)
+			os.WriteFile(dirs.JobFile, []byte(c.jobFile), 0o644)
+			dirs.Credentials = map[string]string{"license": "L"}
+			dirs.Web = c.web
+			res, err := coordinator.RemoteRunner{Addr: h.addr}.Run(context.Background(), "r", "acct1", dirs)
+			if err != nil {
+				t.Fatalf("%v\n%s", err, res.Stderr)
+			}
+			job := <-h.sandbox.sawJob
+			if job.Mode != jobwire.ModeAgent {
+				t.Fatalf("mode %q", job.Mode)
+			}
+			lines := strings.Split(strings.TrimSpace(string(res.Events)), "\n")
+			if len(lines) != len(probeBodies) {
+				t.Fatalf("got %q", res.Events)
+			}
+			for _, line := range lines {
+				dest, outcome, _ := strings.Cut(line, " ")
+				if slices.Contains(c.reaches, dest) {
+					if outcome != "ok" {
+						t.Errorf("%s: %s", dest, outcome)
+					}
+				} else if !strings.HasPrefix(outcome, "policy: ") || !strings.Contains(outcome, jobreach.ErrOutOfReach.Error()) {
+					t.Errorf("%s: got %q, want refused as out of reach", dest, outcome)
+				}
+			}
+			if len(h.sent) != len(c.reaches) {
+				t.Errorf("%d requests left the broker, want %d", len(h.sent), len(c.reaches))
+			}
+		})
+	}
 }

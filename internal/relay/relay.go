@@ -7,7 +7,9 @@
 // listens on Sockets/supervisor.sock. Each job's socket is
 // Sockets/<id>/job.sock, and its sandbox sees only Sockets/<id>, at
 // /run/broker. The socket answers in the app's broker protocol, with a vault
-// holding only that job's credentials, which the job can't change.
+// holding only that job's credentials, which the job can't change, and carries
+// only the destinations the job needs (package jobreach), which it works out
+// from the job's first frame.
 package relay
 
 import (
@@ -26,6 +28,7 @@ import (
 
 	"github.com/fount-labs/fount-broker/internal/broker"
 	"github.com/fount-labs/fount-broker/internal/frame"
+	"github.com/fount-labs/fount-broker/internal/jobreach"
 	"github.com/fount-labs/fount-broker/internal/jobweb"
 	"github.com/fount-labs/fount-broker/internal/jobwire"
 	"github.com/fount-labs/fount-broker/internal/link"
@@ -44,7 +47,8 @@ type Relay struct {
 	// only.
 	Link *link.Side
 	// NewBroker makes the broker for one connection on a job's socket. It
-	// must set Locked, and give it no mail and no package tunnel.
+	// must set Locked, and give it no mail, no Cloud channel and no package
+	// tunnel.
 	NewBroker func(vault *broker.Vault) *broker.Broker
 	// Handshakes bounds the links Serve is setting up, whose peers haven't
 	// proved their release yet (link.Gate).
@@ -159,7 +163,8 @@ func (r *Relay) run(ctx context.Context, conn net.Conn, first frame.Frame) error
 	// Intake has no broker socket: it holds no credentials and reaches
 	// nothing.
 	if job.Mode != jobwire.ModeIntake {
-		stop, err := r.openSocket(ctx, id, job.Credentials, jobweb.NewRule(job.Web))
+		reach := jobreach.Of(job.Mode, job.Web, first.Body)
+		stop, err := r.openSocket(ctx, id, job.Credentials, reach.Gate(jobweb.NewRule(job.Web)))
 		if err != nil {
 			return err
 		}
@@ -204,8 +209,9 @@ func (r *Relay) run(ctx context.Context, conn net.Conn, first frame.Frame) error
 }
 
 // openSocket makes job id's socket folder and serves its broker on it, with a
-// vault of the job's credentials and its web rule, until stop.
-func (r *Relay) openSocket(ctx context.Context, id string, credentials map[string]string, web *jobweb.Rule) (stop func(), err error) {
+// vault of the job's credentials and its gate (its reach and web rule), until
+// stop.
+func (r *Relay) openSocket(ctx context.Context, id string, credentials map[string]string, gate jobGate) (stop func(), err error) {
 	vault := broker.NewVault()
 	for name, value := range credentials {
 		vault.Set(policy.Credential(name), value)
@@ -230,7 +236,7 @@ func (r *Relay) openSocket(ctx context.Context, id string, credentials map[strin
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
-		r.serveJob(jobCtx, l, vault, web)
+		r.serveJob(jobCtx, l, vault, gate)
 	}()
 	return func() {
 		cancel()
@@ -239,11 +245,15 @@ func (r *Relay) openSocket(ctx context.Context, id string, credentials map[strin
 	}, nil
 }
 
+// jobGate is a job's broker.Gate: the destinations it may reach (package
+// jobreach), then its web rule.
+type jobGate = func(dest string, body []byte) (func([]byte), error)
+
 // serveJob answers on a job's socket until ctx ends, one broker per
-// connection, all holding the job's vault and enforcing its web rule. The rule
-// is one for the job, so a page one connection's search found may be fetched
-// on another.
-func (r *Relay) serveJob(ctx context.Context, l net.Listener, vault *broker.Vault, web *jobweb.Rule) {
+// connection, all holding the job's vault and enforcing its gate. The gate is
+// one for the job, so a page one connection's search found may be fetched on
+// another.
+func (r *Relay) serveJob(ctx context.Context, l net.Listener, vault *broker.Vault, gate jobGate) {
 	stop := context.AfterFunc(ctx, func() { l.Close() })
 	defer stop()
 	var wg sync.WaitGroup
@@ -261,11 +271,11 @@ func (r *Relay) serveJob(ctx context.Context, l net.Listener, vault *broker.Vaul
 			stop := context.AfterFunc(ctx, func() { c.Close() })
 			defer stop()
 			b := r.NewBroker(vault)
-			if !b.Locked || b.Mail != nil || b.ProxyURL != "" || b.Gate != nil {
+			if !b.Locked || b.Mail != nil || b.Cloud != nil || b.ProxyURL != "" || b.Gate != nil || gate == nil {
 				log.Printf("job socket: refusing a broker that isn't locked down")
 				return
 			}
-			b.Gate = web.Gate
+			b.Gate = gate
 			b.Serve(ctx, c, c)
 		})
 	}

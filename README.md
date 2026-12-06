@@ -399,6 +399,15 @@ customer data, keys or network.
    the job, serves the job's own broker on `sockets/<id>/job.sock` with a vault
    holding only those credentials (which the job can't change), and relays the
    rest to the supervisor unread. The supervisor never sees a credential.
+   The job's broker carries only what the job needs
+   ([`internal/jobreach`](internal/jobreach/jobreach.go)), worked out from the
+   coordinator's first frame: an agent job, its model route's destination
+   (`config.route` in the job file; only `tinfoil`, so
+   `tinfoil.chat_completions`), `tinfoil.convert_file`, and
+   `tinfoil.websearch` / `tinfoil.webfetch` as its web rule allows; the index
+   step, `tinfoil.convert_file`; an agent job with any other route, nothing.
+   Everything else in the policy is refused before it's sent, since anything
+   in the sandbox, a script included, can reach the socket.
    The job brokers share only the Tinfoil router the first one discovered:
    each verifies it again with its own client and cache secret, and one
    discovers again only when that router fails. The cache secret is the
