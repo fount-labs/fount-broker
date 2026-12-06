@@ -614,6 +614,9 @@ func (c *Coordinator) thread(device, workerID, threadID string) (*threadRecord, 
 		if _, err = c.follow(t, th); err != nil {
 			return err
 		}
+		if err = th.withSources(t); err != nil {
+			return err
+		}
 		return th.withReply(t)
 	})
 	return th, err

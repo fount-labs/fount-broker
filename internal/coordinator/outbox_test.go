@@ -2,6 +2,7 @@ package coordinator
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -79,6 +80,26 @@ func TestTheOutboxIsTheReplysFiles(t *testing.T) {
 	}
 
 	th, _ = r.c.thread(anyDevice, r.w.ID, th.ID)
+	// The turn's outputs name their sources too, an exact copy's included,
+	// so the app can show an output against the file it came from.
+	turns := 0
+	for _, v := range th.view().Entries {
+		turn, ok := v.(turnView)
+		if !ok || turn.JobID != job {
+			continue
+		}
+		turns++
+		sources := map[string]string{}
+		for _, f := range turn.Files {
+			sources[f.Name] = f.Source
+		}
+		if want := map[string]string{"01-statement.csv": moved, "copy.csv": moved, "total.md": "", "summary.md": ""}; !maps.Equal(sources, want) {
+			t.Fatalf("the turn's sources %v, want %v", sources, want)
+		}
+	}
+	if turns != 1 {
+		t.Fatalf("%d turns of job %s in the view", turns, job)
+	}
 	if res := r.approve(th, e, "op_ok", 1); !res.OK {
 		t.Fatalf("approve: %+v", res)
 	}

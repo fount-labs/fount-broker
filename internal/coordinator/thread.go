@@ -91,6 +91,10 @@ type threadRecord struct {
 	// recipients is who a reply on it would go to (replyRecipients), for
 	// its turns' canDraftReply; withReply fills it in.
 	recipients []string
+	// sources is, by job ID, the given file each of its outbox files is a
+	// copy of (keepOutboxSources), for its turn's outputs; withSources fills
+	// it in.
+	sources map[string]map[string]outboxSource
 }
 
 const (
@@ -673,6 +677,23 @@ func (th *threadRecord) withReply(t *Tree) error {
 	return nil
 }
 
+// withSources reads, for each turn with outputs, the given files they are
+// copies of into th, so its view names an output's source.
+func (th *threadRecord) withSources(t *Tree) error {
+	th.sources = map[string]map[string]outboxSource{}
+	for _, e := range th.Entries {
+		if e.Kind != entryTurn || len(e.Outputs) == 0 || th.sources[e.JobID] != nil {
+			continue
+		}
+		sources := map[string]outboxSource{}
+		if _, err := readJSON(t, outboxSourcesPath(e.JobID), &sources); err != nil {
+			return err
+		}
+		th.sources[e.JobID] = sources
+	}
+	return nil
+}
+
 func (th *threadRecord) view() ThreadView {
 	return ThreadView{ThreadHeader: th.header(), Entries: th.display(0)}
 }
@@ -720,7 +741,7 @@ func (th *threadRecord) display(since uint64) []DisplayEntry {
 				v.Steps = []workStep{}
 			}
 			for _, p := range e.Outputs {
-				v.Files = append(v.Files, attachmentView{Name: path.Base(p), Path: p})
+				v.Files = append(v.Files, attachmentView{Name: path.Base(p), Path: p, Source: th.sources[e.JobID][p].Path})
 			}
 			for _, p := range e.Proposed {
 				// Accepting or discarding a proposal removed its file.
