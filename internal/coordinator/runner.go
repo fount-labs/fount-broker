@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"time"
 
+	"github.com/fount-labs/fount-broker/internal/jobweb"
 	"github.com/fount-labs/fount-broker/internal/jobwire"
 )
 
@@ -37,6 +38,9 @@ type JobDirs struct {
 	// Credentials are the job's, for a runner enclave's broker to hold. They
 	// are never written to the job's folders.
 	Credentials map[string]string
+	// Web is an agent job's web rule, which the runner enclave's broker
+	// enforces for the job (webaccess.go). Nil is Off.
+	Web *jobweb.Web
 }
 
 type RunResult struct {

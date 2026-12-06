@@ -84,6 +84,7 @@ var opRoles = map[string]Role{
 	"addRequester":    RoleAdmin,
 	"removeRequester": RoleAdmin,
 	"setReplyMode":    RoleAdmin,
+	"setWebAccess":    RoleAdmin,
 	"setAutoRun":      RoleAdmin,
 	"setPaused":       RoleAdmin,
 	"routingSaved":    RoleAdmin,

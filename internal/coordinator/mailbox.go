@@ -287,7 +287,7 @@ func writeJSON(t *Tree, path string, v any) error {
 		}
 	case mailLedgerPath:
 		t.ledger = true
-	case mailSettingsPath, replySettingsPath:
+	case mailSettingsPath, replySettingsPath, webSettingsPath:
 		if err := t.noteTakenAway(path, data); err != nil {
 			return err
 		}
@@ -413,6 +413,10 @@ type MailView struct {
 	Address string `json:"address"`
 	MailSettings
 	Renewal *Renewed `json:"renewal,omitempty"`
+	// Web and WebRevision are the worker's web setting (webaccess.go) and
+	// setWebAccess's base.
+	Web         string `json:"web"`
+	WebRevision uint64 `json:"webRevision"`
 }
 
 func (c *Coordinator) mailView(device, workerID string) (MailView, error) {
@@ -426,7 +430,11 @@ func (c *Coordinator) mailView(device, workerID string) (MailView, error) {
 		if err != nil {
 			return err
 		}
-		v = MailView{Address: mb.Address, MailSettings: *s}
+		ws, err := loadWebSettings(t)
+		if err != nil {
+			return err
+		}
+		v = MailView{Address: mb.Address, MailSettings: *s, Web: ws.Mode, WebRevision: ws.Revision}
 		var r Renewed
 		if ok, err := readJSON(t, renewedPath, &r); err != nil {
 			return err

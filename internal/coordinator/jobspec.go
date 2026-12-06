@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/fount-labs/fount-broker/internal/jobweb"
 )
 
 // A JobSpec asks for one job on one worker's thread. It is one of the
@@ -38,6 +40,10 @@ type JobSpec struct {
 	// the coordinator sets it (noteJob, resumeJob); a spec that comes with it
 	// is refused.
 	FromApp bool `json:"fromApp,omitempty"`
+	// Web is the job's web rule (webaccess.go), which runJob fills in from
+	// the worker's setting and the thread as the job starts. Never parsed or
+	// stored.
+	Web *jobweb.Web `json:"-"`
 }
 
 const (
@@ -118,8 +124,12 @@ type runnerJob struct {
 	// (job.ts's JobFrame, job.fromApp). Absent for a mail turn, so a runner
 	// that predates it still takes those.
 	FromApp bool `json:"fromApp,omitempty"`
+	// Web is the JobSpec's, which fount-runner hands on to the job (job.ts's
+	// JobFrame, web): which web tools the agent gets, and the pages it may
+	// fetch without asking. Absent is Off.
+	Web *jobweb.Web `json:"web,omitempty"`
 }
 
 func (s JobSpec) runnerJob() ([]byte, error) {
-	return json.Marshal(runnerJob{SessionID: s.SessionID, Prompt: s.Instruction, Config: s.Config, Script: s.Script, Message: s.Message, Resume: s.Resume, FromApp: s.FromApp})
+	return json.Marshal(runnerJob{SessionID: s.SessionID, Prompt: s.Instruction, Config: s.Config, Script: s.Script, Message: s.Message, Resume: s.Resume, FromApp: s.FromApp, Web: s.Web})
 }

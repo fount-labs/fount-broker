@@ -323,6 +323,18 @@ func (t *Tree) noteTakenAway(path string, data []byte) error {
 		if was.Owner != "" && now.Owner != was.Owner {
 			t.countChange()
 		}
+	case webSettingsPath:
+		was, err := loadWebSettings(t)
+		if err != nil {
+			return err
+		}
+		var now webSettings
+		if err := json.Unmarshal(data, &now); err != nil {
+			return err
+		}
+		if webReach(now.Mode) < webReach(was.Mode) {
+			t.countChange()
+		}
 	}
 	return nil
 }

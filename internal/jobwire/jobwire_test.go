@@ -42,6 +42,11 @@ func TestDecodeJobPerHop(t *testing.T) {
 		{"intake with empty credentials", `{"kind":"job","mode":"intake","account":"a","credentials":{}}`, nil, FromCoordinator, false},
 		{"intake with a job file", `{"kind":"job","mode":"intake","account":"a"}`, body, FromCoordinator, false},
 		{"unknown mode", `{"kind":"job","mode":"shell","account":"a"}`, body, FromCoordinator, false},
+		{"web rule", `{"kind":"job","account":"a","web":{"mode":"fetch","urls":["https://a.example/"]}}`, body, FromCoordinator, true},
+		{"web rule out of range", `{"kind":"job","account":"a","web":{"mode":"all"}}`, body, FromCoordinator, false},
+		{"web URL not a page key", `{"kind":"job","account":"a","web":{"mode":"fetch","urls":["https://WWW.a.example"]}}`, body, FromCoordinator, false},
+		{"web rule reaches the supervisor", `{"kind":"job","id":"j-1","account":"a","web":{"mode":"off"}}`, body, FromBroker, false},
+		{"intake with a web rule", `{"kind":"job","mode":"intake","account":"a","web":{"mode":"off"}}`, nil, FromCoordinator, false},
 	}
 	for _, c := range cases {
 		_, err := DecodeJob(frame.Frame{Header: []byte(c.header), Body: c.body}, c.hop)

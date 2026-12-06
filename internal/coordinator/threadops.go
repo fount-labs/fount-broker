@@ -483,6 +483,9 @@ func (c *Coordinator) applyWorkerOp(device, workerID string, env workerOpEnvelop
 	if env.Kind == "setReplyMode" {
 		return c.applyReplyMode(device, workerID, env)
 	}
+	if env.Kind == "setWebAccess" {
+		return c.applyWebAccess(device, workerID, env)
+	}
 	args, hash, err := parseWorkerOp(env)
 	if err != nil {
 		return OpResult{}, err

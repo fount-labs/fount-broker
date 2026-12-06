@@ -2,13 +2,13 @@
 package broker
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"maps"
 	"net/http"
@@ -46,6 +46,11 @@ type Broker struct {
 	// Locked refuses credential requests: a runner enclave filled the vault
 	// for one Cloud job (package relay), and the job can't change it.
 	Locked bool
+	// Gate, when set, is asked before each fetch is sent: an error refuses it
+	// as policy, and observe, if returned, is given the reply's body once it
+	// ended with 200 (up to maxObserved). A Cloud job's broker gets its web
+	// rule here (package jobweb).
+	Gate func(dest string, body []byte) (observe func(reply []byte), err error)
 
 	out *frame.Writer
 
@@ -217,6 +222,14 @@ func (b *Broker) fetch(ctx context.Context, req protocol.Request, body []byte) {
 		b.fail(req.ID, protocol.CodePolicy, fmt.Errorf("%s: %w", req.Dest, err))
 		return
 	}
+	var observe func([]byte)
+	if b.Gate != nil {
+		var err error
+		if observe, err = b.Gate(req.Dest, body); err != nil {
+			b.fail(req.ID, protocol.CodePolicy, fmt.Errorf("%s: %w", req.Dest, err))
+			return
+		}
+	}
 	rt := b.routes[dest.Route]
 	if rt == nil {
 		b.fail(req.ID, protocol.CodePolicy, fmt.Errorf("route %q is not available", dest.Route))
@@ -249,9 +262,18 @@ func (b *Broker) fetch(ctx context.Context, req protocol.Request, body []byte) {
 		return
 	}
 	digest := sha256.New()
-	if err := b.stream(req.ID, resp, digest); err != nil {
+	var seen *cappedBuffer
+	var sink io.Writer = digest
+	if observe != nil {
+		seen = &cappedBuffer{max: maxObserved}
+		sink = io.MultiWriter(digest, seen)
+	}
+	if err := b.stream(req.ID, resp, sink); err != nil {
 		b.failSend(ctx, req.ID, err)
 		return
+	}
+	if seen != nil && !seen.over && resp.StatusCode == http.StatusOK {
+		observe(seen.buf.Bytes())
 	}
 	// Only a successful response is the pinned file; an error page is passed
 	// through as it is, and its status already says it failed.
@@ -329,9 +351,29 @@ func (b *Broker) cloud(ctx context.Context, req protocol.Request, body []byte) {
 	_ = b.reply(protocol.Reply{Kind: protocol.KindEnd, ID: req.ID}, nil)
 }
 
-// stream sends resp's body as data frames, hashing it into digest if there is
+// maxObserved bounds the reply a Gate's observe is given.
+const maxObserved = 4 << 20
+
+// cappedBuffer keeps what's written to it up to max, and notes it was over.
+type cappedBuffer struct {
+	buf  bytes.Buffer
+	max  int
+	over bool
+}
+
+func (c *cappedBuffer) Write(p []byte) (int, error) {
+	if !c.over && c.buf.Len()+len(p) <= c.max {
+		c.buf.Write(p)
+	} else {
+		c.over = true
+		c.buf.Reset()
+	}
+	return len(p), nil
+}
+
+// stream sends resp's body as data frames, writing it to digest if there is
 // one.
-func (b *Broker) stream(id uint64, resp *http.Response, digest hash.Hash) error {
+func (b *Broker) stream(id uint64, resp *http.Response, digest io.Writer) error {
 	buf := make([]byte, chunkSize)
 	for {
 		n, err := resp.Body.Read(buf)

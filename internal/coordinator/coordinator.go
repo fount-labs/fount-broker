@@ -710,6 +710,9 @@ func (c *Coordinator) runJob(ctx context.Context, job Job, w Worker, spec JobSpe
 		if scope, err = jobScopeOf(t, spec.ThreadID); err != nil {
 			return err
 		}
+		if spec.Web, err = jobWebOf(t, spec.ThreadID); err != nil {
+			return err
+		}
 		if given, err = materializeScoped(t, dirs, scope); err != nil {
 			return err
 		}
@@ -729,6 +732,7 @@ func (c *Coordinator) runJob(ctx context.Context, job Job, w Worker, spec JobSpe
 	if dirs.Credentials, err = c.credentials(w, job); err != nil {
 		return 0, 0, false, err
 	}
+	dirs.Web = spec.Web
 	if err := os.WriteFile(dirs.JobFile, runnerJob, fileMode); err != nil {
 		return 0, 0, false, err
 	}

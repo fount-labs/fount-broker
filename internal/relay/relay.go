@@ -26,6 +26,7 @@ import (
 
 	"github.com/fount-labs/fount-broker/internal/broker"
 	"github.com/fount-labs/fount-broker/internal/frame"
+	"github.com/fount-labs/fount-broker/internal/jobweb"
 	"github.com/fount-labs/fount-broker/internal/jobwire"
 	"github.com/fount-labs/fount-broker/internal/link"
 	"github.com/fount-labs/fount-broker/internal/policy"
@@ -158,7 +159,7 @@ func (r *Relay) run(ctx context.Context, conn net.Conn, first frame.Frame) error
 	// Intake has no broker socket: it holds no credentials and reaches
 	// nothing.
 	if job.Mode != jobwire.ModeIntake {
-		stop, err := r.openSocket(ctx, id, job.Credentials)
+		stop, err := r.openSocket(ctx, id, job.Credentials, jobweb.NewRule(job.Web))
 		if err != nil {
 			return err
 		}
@@ -203,8 +204,8 @@ func (r *Relay) run(ctx context.Context, conn net.Conn, first frame.Frame) error
 }
 
 // openSocket makes job id's socket folder and serves its broker on it, with a
-// vault of the job's credentials, until stop.
-func (r *Relay) openSocket(ctx context.Context, id string, credentials map[string]string) (stop func(), err error) {
+// vault of the job's credentials and its web rule, until stop.
+func (r *Relay) openSocket(ctx context.Context, id string, credentials map[string]string, web *jobweb.Rule) (stop func(), err error) {
 	vault := broker.NewVault()
 	for name, value := range credentials {
 		vault.Set(policy.Credential(name), value)
@@ -229,7 +230,7 @@ func (r *Relay) openSocket(ctx context.Context, id string, credentials map[strin
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
-		r.serveJob(jobCtx, l, vault)
+		r.serveJob(jobCtx, l, vault, web)
 	}()
 	return func() {
 		cancel()
@@ -239,8 +240,10 @@ func (r *Relay) openSocket(ctx context.Context, id string, credentials map[strin
 }
 
 // serveJob answers on a job's socket until ctx ends, one broker per
-// connection, all holding the job's vault.
-func (r *Relay) serveJob(ctx context.Context, l net.Listener, vault *broker.Vault) {
+// connection, all holding the job's vault and enforcing its web rule. The rule
+// is one for the job, so a page one connection's search found may be fetched
+// on another.
+func (r *Relay) serveJob(ctx context.Context, l net.Listener, vault *broker.Vault, web *jobweb.Rule) {
 	stop := context.AfterFunc(ctx, func() { l.Close() })
 	defer stop()
 	var wg sync.WaitGroup
@@ -258,10 +261,11 @@ func (r *Relay) serveJob(ctx context.Context, l net.Listener, vault *broker.Vaul
 			stop := context.AfterFunc(ctx, func() { c.Close() })
 			defer stop()
 			b := r.NewBroker(vault)
-			if !b.Locked || b.Mail != nil || b.ProxyURL != "" {
+			if !b.Locked || b.Mail != nil || b.ProxyURL != "" || b.Gate != nil {
 				log.Printf("job socket: refusing a broker that isn't locked down")
 				return
 			}
+			b.Gate = web.Gate
 			b.Serve(ctx, c, c)
 		})
 	}

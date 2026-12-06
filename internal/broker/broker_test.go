@@ -421,3 +421,39 @@ func TestReadyAnnouncesCoordinator(t *testing.T) {
 		<-done
 	}
 }
+
+// A Gate refuses a fetch before it's sent, and is given a 200 reply it asked
+// to see.
+func TestGateRefusesAndObserves(t *testing.T) {
+	sent := 0
+	var seen []byte
+	s := start(t, &fakeRoute{do: func(context.Context, route.Request) (*http.Response, error) {
+		sent++
+		return okResponse("application/json", `{"ok":1}`), nil
+	}}, func(b *Broker) {
+		b.Gate = func(d string, body []byte) (func([]byte), error) {
+			if strings.Contains(string(body), "nope") {
+				return nil, errors.New("not this one")
+			}
+			return func(reply []byte) { seen = append([]byte(nil), reply...) }, nil
+		}
+	})
+	s.send(`{"kind":"credential","id":1,"name":"license"}`, "LIC")
+	s.recv()
+	s.send(fmt.Sprintf(`{"kind":"fetch","id":2,"dest":%q,"accept":"text/event-stream"}`, dest), `{"model":"nope"}`)
+	if r, _ := s.recv(); r.Kind != protocol.KindError || r.Code != protocol.CodePolicy || !strings.Contains(r.Message, "not this one") {
+		t.Fatalf("got %+v, want a policy error", r)
+	}
+	if sent != 0 {
+		t.Fatal("a refused fetch was sent")
+	}
+	s.send(fmt.Sprintf(`{"kind":"fetch","id":3,"dest":%q,"accept":"text/event-stream"}`, dest), `{"model":"m"}`)
+	for {
+		if r, _ := s.recv(); r.Kind == protocol.KindEnd {
+			break
+		}
+	}
+	if string(seen) != `{"ok":1}` {
+		t.Fatalf("observe saw %q", seen)
+	}
+}

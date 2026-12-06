@@ -16,6 +16,7 @@ import (
 	"github.com/fount-labs/fount-broker/internal/broker"
 	"github.com/fount-labs/fount-broker/internal/coordinator"
 	"github.com/fount-labs/fount-broker/internal/frame"
+	"github.com/fount-labs/fount-broker/internal/jobweb"
 	"github.com/fount-labs/fount-broker/internal/jobwire"
 	"github.com/fount-labs/fount-broker/internal/link"
 	"github.com/fount-labs/fount-broker/internal/route"
@@ -286,11 +287,12 @@ func TestTheSupervisorNeverSeesCredentials(t *testing.T) {
 	go r.Serve(ctx, jobL)
 	dirs := jobDirs(t)
 	dirs.Credentials = map[string]string{"license": "SECRET"}
+	dirs.Web = &jobweb.Web{Mode: jobweb.ModeFetch, URLs: []string{"https://typed.example/secret-page"}}
 	coordinator.RemoteRunner{Addr: jobL.Addr().String()}.Run(context.Background(), "r", "acct1", dirs)
 	header := <-got
 	var j map[string]any
 	json.Unmarshal(header, &j)
-	if strings.Contains(string(header), "SECRET") || j["credentials"] != nil || j["account"] != "acct1" {
+	if strings.Contains(string(header), "SECRET") || strings.Contains(string(header), "secret-page") || j["credentials"] != nil || j["web"] != nil || j["account"] != "acct1" {
 		t.Errorf("supervisor got %s", header)
 	}
 }
@@ -344,7 +346,7 @@ func TestUnlockedBrokersAreRefused(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &Relay{NewBroker: func(v *broker.Vault) *broker.Broker { return broker.New("t", nil, v) }}
 	done := make(chan struct{})
-	go func() { r.serveJob(ctx, l, broker.NewVault()); close(done) }()
+	go func() { r.serveJob(ctx, l, broker.NewVault(), jobweb.NewRule(nil)); close(done) }()
 	c, err := net.Dial("unix", filepath.Join(sockets, "j.sock"))
 	if err != nil {
 		t.Fatal(err)
@@ -352,6 +354,45 @@ func TestUnlockedBrokersAreRefused(t *testing.T) {
 	c.SetReadDeadline(time.Now().Add(2 * time.Second))
 	if _, err := frame.Read(c); err == nil {
 		t.Error("an unlocked broker answered")
+	}
+	cancel()
+	<-done
+}
+
+// Each connection to a job's socket gets the job's web rule, one rule for the
+// whole job.
+func TestJobBrokersEnforceTheJobsWebRule(t *testing.T) {
+	sockets, _ := os.MkdirTemp("/tmp", "relay")
+	defer os.RemoveAll(sockets)
+	l, _ := net.Listen("unix", filepath.Join(sockets, "j.sock"))
+	ctx, cancel := context.WithCancel(context.Background())
+	brokers := make(chan *broker.Broker, 2)
+	r := &Relay{NewBroker: func(v *broker.Vault) *broker.Broker {
+		b := broker.New("t", map[string]route.Route{}, v)
+		b.Locked = true
+		brokers <- b
+		return b
+	}}
+	rule := jobweb.NewRule(&jobweb.Web{Mode: jobweb.ModeSearch})
+	done := make(chan struct{})
+	go func() { r.serveJob(ctx, l, broker.NewVault(), rule); close(done) }()
+	for range 2 {
+		c, err := net.Dial("unix", filepath.Join(sockets, "j.sock"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		if _, err := frame.Read(c); err != nil {
+			t.Fatal(err)
+		}
+		b := <-brokers
+		if b.Gate == nil {
+			t.Fatal("a job broker has no web gate")
+		}
+		if _, err := b.Gate(jobweb.DestFetch, []byte(`{"params":{"arguments":{"urls":["https://a.example/"]}}}`)); err == nil {
+			t.Fatal("search-only job fetched")
+		}
+		c.Close()
 	}
 	cancel()
 	<-done

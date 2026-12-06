@@ -50,7 +50,7 @@ func (c *Coordinator) askQuestions(t *Tree, th *threadRecord, mb *Mailbox, rs *r
 		}
 		if q.Emailed == nil && !q.InFount {
 			changed = true
-			if answersByMail(th, s, q.AskedOf) {
+			if q.Fetch == "" && answersByMail(th, s, q.AskedOf) {
 				if err := c.emailQuestion(t, th, mb, rs, q, rev, now); err != nil {
 					return false, err
 				}
