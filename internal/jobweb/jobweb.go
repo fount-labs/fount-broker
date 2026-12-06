@@ -1,6 +1,6 @@
 // Package jobweb is a Cloud job's web rule (fount docs/plans/new-tab-agent-threads.md §9,
 // m4-cloud-runners.md §5.7). The coordinator gives each job its agent's web setting and the
-// pages a member typed or approved on its thread; the runner enclave's broker for that job
+// pages members typed or approved; the runner enclave's broker for that job
 // enforces it outside the sandbox, since anything in the sandbox, a script included, can reach
 // the job's broker socket.
 //
@@ -39,7 +39,8 @@ const (
 // Web is a job's rule as the coordinator sends it.
 type Web struct {
 	Mode string `json:"mode"`
-	// URLs are page keys (Key) a member typed in a note on the job's thread or approved.
+	// URLs are page keys (Key) members typed, in a note or their own words in an email on the
+	// job's thread or in the agent's standing instructions, or approved on the thread.
 	URLs []string `json:"urls,omitempty"`
 }
 
@@ -192,7 +193,7 @@ func NewRule(w *Web) *Rule {
 var (
 	ErrWebOff     = errors.New("this email agent's web access is off")
 	ErrFetchOff   = errors.New("this email agent may search the web but not fetch pages")
-	ErrNotAllowed = errors.New("a member hasn't seen this page: it wasn't in a search in this job, a note on the thread or an approval")
+	ErrNotAllowed = errors.New("a member hasn't seen this page: no search in this job returned it, and no member wrote it or approved it")
 )
 
 // Gate is broker.Broker's Gate: it refuses a web request the rule doesn't allow, and for a
