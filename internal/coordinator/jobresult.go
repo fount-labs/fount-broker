@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"slices"
 	"unicode/utf8"
+
+	"github.com/fount-labs/fount-broker/internal/jobweb"
 )
 
 // A job's result for its thread comes from the runner's events
@@ -56,6 +58,9 @@ type turnQuestion struct {
 	WaitID string `json:"waitId"`
 	Text   string `json:"text"`
 	Detail string `json:"detail,omitempty"`
+	// Fetch is the page the job asks to fetch, for a member to approve
+	// (webaccess.go).
+	Fetch string `json:"fetch,omitempty"`
 }
 
 var errNoSummary = errors.New("the job's events have no turn summary")
@@ -131,6 +136,8 @@ func (s *turnSummary) check() error {
 			return errors.New("the question's text is out of range")
 		case len(q.Detail) > maxQuestionText || !utf8.ValidString(q.Detail):
 			return errors.New("the question's detail is out of range")
+		case q.Fetch != "" && (len(q.Fetch) > jobweb.MaxURLBytes || jobweb.Key(q.Fetch) == ""):
+			return errors.New("the question's page isn't one a fetch could name")
 		}
 	}
 	return nil

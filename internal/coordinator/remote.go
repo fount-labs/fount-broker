@@ -50,7 +50,7 @@ func (r RemoteRunner) Run(ctx context.Context, _, account string, job JobDirs) (
 		back = job.Index
 	}
 	return r.run(ctx, wireJob{
-		header:  jobwire.Job{Kind: jobwire.KindJob, Mode: job.Mode, Account: account, Credentials: job.Credentials},
+		header:  jobwire.Job{Kind: jobwire.KindJob, Mode: job.Mode, Account: account, Credentials: job.Credentials, Web: job.Web},
 		jobFile: jobFile,
 		send:    map[jobwire.Kind]string{jobwire.KindWorkspace: job.Workspace, jobwire.KindIndex: job.Index},
 		back:    back,

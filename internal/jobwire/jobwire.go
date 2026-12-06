@@ -5,7 +5,7 @@
 //
 // Coordinator to supervisor:
 //
-//	{"kind":"job","mode":"…","account":"…","credentials":{"license":"…"}}  body: fount-runner's job file, unread
+//	{"kind":"job","mode":"…","account":"…","credentials":{"license":"…"},"web":{"mode":"fetch","urls":[…]}}  body: fount-runner's job file, unread
 //	{"kind":"workspace"}  body: the next piece of the workspace as a filetree stream; an empty body ends it
 //	{"kind":"index"}      the kept index, the same way
 //
@@ -23,8 +23,8 @@
 //	{"kind":"end"}
 //	{"kind":"error","message":"…"}  in place of anything still to come
 //
-// The broker reads only the first frame. It keeps the credentials for the
-// job's own broker socket, adds the job's "id", and relays the rest unread. The
+// The broker reads only the first frame. It keeps the credentials and the web
+// rule (package jobweb) for the job's own broker socket, adds the job's "id", and relays the rest unread. The
 // coordinator cancels a job by closing the connection.
 //
 // On a link a team's runner dialled in (launch plan work R2), the coordinator
@@ -48,6 +48,7 @@ import (
 	"slices"
 
 	"github.com/fount-labs/fount-broker/internal/frame"
+	"github.com/fount-labs/fount-broker/internal/jobweb"
 	"github.com/fount-labs/fount-broker/internal/policy"
 )
 
@@ -109,6 +110,9 @@ type Job struct {
 	// Credentials are the job's tokens, by the broker's credential names. The
 	// broker keeps them and never relays them, so a sandbox never holds them.
 	Credentials map[string]string `json:"credentials,omitempty"`
+	// Web is the job's web rule, which its broker enforces. The broker keeps
+	// it like the credentials; absent is Off.
+	Web *jobweb.Web `json:"web,omitempty"`
 	// Bound is the broker telling the supervisor its runner serves Account
 	// alone this boot. Only the broker sends it.
 	Bound bool `json:"bound,omitempty"`
@@ -195,6 +199,9 @@ func DecodeJob(f frame.Frame, hop Hop) (Job, error) {
 		if j.Credentials != nil {
 			return Job{}, fmt.Errorf("%w: intake takes no credentials", ErrMalformed)
 		}
+		if j.Web != nil {
+			return Job{}, fmt.Errorf("%w: intake reaches nothing", ErrMalformed)
+		}
 	} else if len(f.Body) == 0 || len(f.Body) > MaxJobFile {
 		return Job{}, fmt.Errorf("%w: job file must be 1 to %d bytes", ErrMalformed, MaxJobFile)
 	}
@@ -211,12 +218,20 @@ func DecodeJob(f frame.Frame, hop Hop) (Job, error) {
 				return Job{}, fmt.Errorf("%w: unknown credential %q", ErrMalformed, name)
 			}
 		}
+		if j.Web != nil {
+			if err := j.Web.Check(); err != nil {
+				return Job{}, fmt.Errorf("%w: %v", ErrMalformed, err)
+			}
+		}
 	case FromBroker:
 		if !idPattern.MatchString(j.ID) {
 			return Job{}, fmt.Errorf("%w: id %q", ErrMalformed, j.ID)
 		}
 		if j.Credentials != nil {
 			return Job{}, fmt.Errorf("%w: credentials never reach the supervisor", ErrMalformed)
+		}
+		if j.Web != nil {
+			return Job{}, fmt.Errorf("%w: the web rule stays with the broker", ErrMalformed)
 		}
 	}
 	return j, nil
