@@ -1,11 +1,16 @@
 package coordinator
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/fount-labs/fount-broker/internal/jobweb"
+	"github.com/fount-labs/fount-broker/internal/mail/decide"
 )
 
 // Web search and fetch in a worker's jobs (m4-cloud-runners.md §5.7; fount
@@ -17,8 +22,10 @@ import (
 // runner's broker enforces it there, outside the sandbox:
 //
 //   - the setting, setWebAccess: fetch (the default), search, or off;
-//   - with fetch, the pages a member named in a note on the thread, or
-//     approved there, as well as any a search in the job returned.
+//   - with fetch, the pages members typed: in a note on the thread, in
+//     their own words in an email on it, or in the worker's standing
+//     instructions; those a member approved there; and any a search in
+//     the job returned.
 //
 // Any other page waits for a member: the job ends on a fetch question, which
 // is answered in the app alone (never emailed, never answered by an emailed
@@ -105,9 +112,10 @@ func (c *Coordinator) applyWebAccess(device, workerID string, env workerOpEnvelo
 }
 
 // jobWebOf is the rule for a job on threadID: the worker's mode and, with
-// fetch, the pages a member approved on the thread, then those named in its
-// notes, newest first, up to jobweb.MaxURLs.
-func jobWebOf(t *Tree, threadID string) (*jobweb.Web, error) {
+// fetch, the pages members typed or approved (threadPages). members are the
+// addresses of the team members who reach the worker (memberAddresses); the
+// worker's owner (replySettings.Owner) is one too.
+func jobWebOf(t *Tree, threadID string, members []string) (*jobweb.Web, error) {
 	ws, err := loadWebSettings(t)
 	if err != nil {
 		return nil, err
@@ -122,35 +130,99 @@ func jobWebOf(t *Tree, threadID string) (*jobweb.Web, error) {
 		// no pages here.
 		return web, nil
 	}
-	web.URLs = threadPages(th)
+	rs, err := loadReplySettings(t)
+	if err != nil {
+		return nil, err
+	}
+	instructions, err := t.Read(instructionsPath)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return nil, err
+	}
+	is := map[string]bool{}
+	for _, a := range append(members, rs.Owner) {
+		if a = strings.ToLower(strings.TrimSpace(a)); a != "" {
+			is[a] = true
+		}
+	}
+	web.URLs = threadPages(th, is, instructions)
 	return web, nil
 }
 
-// threadPages is the pages members allowed on th: each fetch question
-// answered yes, and each page a note names. Notes are only ever a member's
-// (sendNote, startThread); email is a mail entry and never counts.
-func threadPages(th *threadRecord) []string {
+// maxInstructionScan bounds how much of the standing instructions are read
+// for pages: as much as setup takes.
+const maxInstructionScan = maxSetupInstruction
+
+// threadPages is the pages members typed or allowed for a job on th, up to
+// jobweb.MaxURLs: each fetch question answered yes, newest first; each page
+// the worker's standing instructions name (instructions.md, which only an
+// admin writes: setup and PUT root, never a job); then, newest first, each
+// page a note names and each a member wrote in their own email on th
+// (memberWords). Notes are only ever a member's (sendNote, startThread).
+func threadPages(th *threadRecord, members map[string]bool, instructions []byte) []string {
 	var keys []string
 	seen := map[string]bool{}
-	add := func(k string) {
-		if k != "" && !seen[k] && len(keys) < jobweb.MaxURLs {
-			seen[k] = true
-			keys = append(keys, k)
+	add := func(texts ...string) {
+		for _, k := range jobweb.InText(texts...) {
+			if !seen[k] && len(keys) < jobweb.MaxURLs {
+				seen[k] = true
+				keys = append(keys, k)
+			}
 		}
 	}
 	for i := len(th.Entries) - 1; i >= 0; i-- {
 		if e := th.Entries[i]; e.approvedFetch() {
-			add(jobweb.Key(e.Fetch))
-		}
-	}
-	for i := len(th.Entries) - 1; i >= 0; i-- {
-		if e := th.Entries[i]; e.Kind == entryNote {
-			for _, k := range jobweb.InText(e.Text) {
-				add(k)
+			if k := jobweb.Key(e.Fetch); k != "" && !seen[k] && len(keys) < jobweb.MaxURLs {
+				seen[k] = true
+				keys = append(keys, k)
 			}
 		}
 	}
+	add(instructionText(instructions))
+	for i := len(th.Entries) - 1; i >= 0; i-- {
+		switch e := th.Entries[i]; {
+		case e.Kind == entryNote:
+			add(e.Text)
+		case e.Kind == entryMail && e.Mail.memberWords(members):
+			add(e.Mail.Instruction)
+		}
+	}
 	return keys
+}
+
+// instructionText is the standing instructions to read for pages: at most
+// maxInstructionScan bytes, cut at a space so no page is cut short.
+func instructionText(b []byte) string {
+	if len(b) <= maxInstructionScan {
+		return string(b)
+	}
+	b = b[:maxInstructionScan]
+	if i := bytes.LastIndexFunc(b, unicode.IsSpace); i >= 0 {
+		b = b[:i]
+	}
+	return string(b)
+}
+
+// memberWords says m's Instruction is words a member wrote: m is an email
+// a member sent (their address is in members), the mail check proved it
+// theirs (a signed request, reply or copy, which decide gives only a
+// requester's mail with their domain's usable DKIM signature), it was never
+// held (a stranger's email, or one Fount couldn't check, run by hand still
+// counts as the stranger's), and intake split the sender's own words from
+// anything forwarded or quoted with certainty (Own). An outside requester's
+// mail, however signed, isn't a member's.
+func (m *mailEntry) memberWords(members map[string]bool) bool {
+	if m == nil || !m.Own || m.Instruction == "" || m.Unread || m.CheckError || m.Held != "" {
+		return false
+	}
+	if m.Signed == "" && m.Signer == "" {
+		return false
+	}
+	switch m.Verdict {
+	case string(decide.Request), string(decide.Context), verdictThreadReply:
+	default:
+		return false
+	}
+	return members[strings.ToLower(strings.TrimSpace(m.Sender))]
 }
 
 func (e threadEntry) approvedFetch() bool {

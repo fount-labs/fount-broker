@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fount-labs/fount-broker/internal/jobweb"
 	"github.com/fount-labs/fount-broker/internal/jobwire"
 	"github.com/fount-labs/fount-broker/internal/mail"
 	"github.com/fount-labs/fount-broker/internal/mail/mailtest"
@@ -295,6 +296,8 @@ type mailRunner struct {
 	act func(workspace string)
 	// exits are the next agent jobs' exit codes, in turn; 0 once spent.
 	exits []int
+	// webs is each agent job's web rule, as its broker gets it.
+	webs []*jobweb.Web
 }
 
 func (r *mailRunner) Run(_ context.Context, _, _ string, job JobDirs) (RunResult, error) {
@@ -311,6 +314,7 @@ func (r *mailRunner) Run(_ context.Context, _, _ string, job JobDirs) (RunResult
 	r.prompts = append(r.prompts, rj.Prompt)
 	r.messages = append(r.messages, rj.Message)
 	r.resumes = append(r.resumes, rj.Resume)
+	r.webs = append(r.webs, job.Web)
 	var seen []string
 	filepath.WalkDir(job.Workspace, func(p string, d os.DirEntry, err error) error {
 		if err == nil && !d.IsDir() {
@@ -357,6 +361,9 @@ type fakeIntake struct {
 	// and reply says the email is a reply.
 	instruction, source string
 	reply               bool
+	// note replaces intake's note status ("none"), and message the
+	// message.md it writes.
+	note, message string
 
 	// onRun, if set, sees each run's runner and account as it starts.
 	onRun func(runnerID, account string)
@@ -408,7 +415,7 @@ func (f *fakeIntake) RunIntake(_ context.Context, runnerID, account, dir string)
 	}
 	spec, err := json.Marshal(IntakeSpec{
 		Version: 1, ParserVersion: 2, Message: check.ID, Instruction: cmpOrStr(f.instruction, intakeInstruction), InstructionSource: cmpOrStr(f.source, "worker"), Reply: f.reply,
-		Note: "none", Automatic: f.automatic, Flags: []string{},
+		Note: cmpOrStr(f.note, "none"), Automatic: f.automatic, Flags: []string{},
 		Attachments: []IntakeAttachment{{Path: intakeAttachment, ContentType: "text/csv", Size: int64(len(intakeCSV))}},
 	})
 	if err != nil {
@@ -417,7 +424,7 @@ func (f *fakeIntake) RunIntake(_ context.Context, runnerID, account, dir string)
 	out := filepath.Join(dir, "out")
 	files := map[string][]byte{
 		"jobspec.json":   spec,
-		"message.md":     []byte("# An email\n\nThe email, rendered.\n"),
+		"message.md":     []byte(cmpOrStr(f.message, "# An email\n\nThe email, rendered.\n")),
 		"intake.json":    []byte(`{"parsed":true}`),
 		intakeAttachment: []byte(intakeCSV),
 	}
