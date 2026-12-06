@@ -59,9 +59,12 @@ type draftEntry struct {
 	// (draftfiles.go). FileHashes are each one's SHA-256, hex, which a signed
 	// approval names. Sources are the files the job was given that an outbox
 	// file is a copy of, edited or not, by its path (keepOutboxSources).
+	// Summaries are what the job said changed in each outbox file, by its
+	// path (keepOutputSummaries).
 	Files      []string                `json:"files,omitempty"`
 	FileHashes map[string]string       `json:"fileHashes,omitempty"`
 	Sources    map[string]outboxSource `json:"sources,omitempty"`
+	Summaries  map[string]string       `json:"summaries,omitempty"`
 	// Names are the names the email carries files under where they aren't
 	// their own, by path: a later version of a file sent before on the
 	// thread, "Q3 report v2.xlsx" (versionName).
@@ -364,6 +367,12 @@ func (c *Coordinator) resultDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *re
 				}
 				d.Sources[p] = src
 			}
+			if s, ok := turn.Summaries[p]; ok {
+				if d.Summaries == nil {
+					d.Summaries = map[string]string{}
+				}
+				d.Summaries[p] = s
+			}
 		}
 	}
 	id, err := th.push(rev, now, threadEntry{Kind: entryDraft, JobID: turn.JobID, Draft: d})
@@ -372,7 +381,7 @@ func (c *Coordinator) resultDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *re
 	}
 	err = c.buildDraft(t, th, mb, rs, id, d, 1, now)
 	if isRefusal(err) && len(d.Files) > 0 {
-		d.Files, d.Sources = nil, nil
+		d.Files, d.Sources, d.Summaries = nil, nil, nil
 		err = c.buildDraft(t, th, mb, rs, id, d, 1, now)
 	}
 	if isRefusal(err) || errors.Is(err, ErrInvalid) {
@@ -530,28 +539,34 @@ func (th *threadRecord) versionName(draftID, name, hash string) string {
 }
 
 // outputLines are d's files as its reply lists them, by the names in names:
-// each one changed from the file it is a copy of, a Context file sent
-// unchanged, or new. A member's save of a file is the file it replaced,
-// changed.
+// what the job said changed in each, or else changed from the file it is a
+// copy of, or new. A Context file sent unchanged is unchanged whatever the
+// job said. A member's save of a file is the file it replaced, changed.
 func (d *draftEntry) outputLines(names []string) []outputLine {
 	var out []outputLine
 	for i, p := range d.Files {
-		from := p
-		for _, ed := range slices.Backward(d.Edits) {
-			if ed.Path == from {
-				from = ed.From
-			}
-		}
+		from := d.origin(p)
 		summary := "new"
 		if src, ok := d.Sources[from]; ok {
 			summary = "changed"
 			if d.FileHashes[p] == src.SHA256 {
-				summary = "unchanged"
+				out = append(out, outputLine{Name: names[i], Summary: "unchanged"})
+				continue
 			}
 		}
-		out = append(out, outputLine{Name: names[i], Summary: summary})
+		out = append(out, outputLine{Name: names[i], Summary: cmp.Or(d.Summaries[from], summary)})
 	}
 	return out
+}
+
+// origin is the outbox file d's file p is, through members' saves of it.
+func (d *draftEntry) origin(p string) string {
+	for _, ed := range slices.Backward(d.Edits) {
+		if ed.Path == p {
+			p = ed.From
+		}
+	}
+	return p
 }
 
 // openLink is a reply's "Open in Fount" link to th: ids only, in the
@@ -735,7 +750,7 @@ func draftViews(head entryHead, th *threadRecord, e threadEntry) []DisplayEntry 
 	}
 	var files []attachmentView
 	for _, p := range d.Files {
-		a := attachmentView{Name: d.sentName(p), Path: p}
+		a := attachmentView{Name: d.sentName(p), Path: p, Note: d.Summaries[d.origin(p)]}
 		if src, ok := d.Sources[p]; ok {
 			a.Source = src.Path
 		}
@@ -744,11 +759,16 @@ func draftViews(head entryHead, th *threadRecord, e threadEntry) []DisplayEntry 
 	v.Files = files
 	sent := ""
 	if d.Folder != "" {
-		// The email as sent: its message folder, and its files there.
+		// The email as sent: its message folder, and its files there, in
+		// the order of d's.
 		sent = prefixRoot + th.rootThreadDir() + d.Folder + "/"
 		files = nil
-		for _, p := range d.SentFiles {
-			files = append(files, attachmentView{Name: path.Base(p), Path: p})
+		for i, p := range d.SentFiles {
+			a := attachmentView{Name: path.Base(p), Path: p}
+			if len(d.SentFiles) == len(d.Files) {
+				a.Note = d.Summaries[d.origin(d.Files[i])]
+			}
+			files = append(files, a)
 		}
 	}
 	for _, ed := range d.Edits {

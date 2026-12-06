@@ -112,10 +112,21 @@ func TestOutputLinesSayWhatEachFileIs(t *testing.T) {
 		},
 		Edits: []draftEdit{{DraftRev: 2, From: out + "memo.md", Path: saved}},
 	}
-	got := d.outputLines([]string{"report v2.xlsx", "guide.md", "new.md", "memo.md"})
+	names := []string{"report v2.xlsx", "guide.md", "new.md", "memo.md"}
+	got := d.outputLines(names)
 	want := []outputLine{{"report v2.xlsx", "changed"}, {"guide.md", "unchanged"}, {"new.md", "new"}, {"memo.md", "changed"}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("lines %v, want %v", got, want)
+	}
+	// What the job said changed replaces "changed" and "new", for a
+	// member's save too; an unchanged file stays unchanged.
+	d.Summaries = map[string]string{
+		out + "report.xlsx": "Reconciled March.", out + "guide.md": "Tidied.", out + "new.md": "Listed the open items.", out + "memo.md": "Shortened it.",
+	}
+	got = d.outputLines(names)
+	want = []outputLine{{"report v2.xlsx", "Reconciled March."}, {"guide.md", "unchanged"}, {"new.md", "Listed the open items."}, {"memo.md", "Shortened it."}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("lines with summaries %v, want %v", got, want)
 	}
 }
 
@@ -171,6 +182,12 @@ func TestAnAgentsReplyListsItsOutputsUntilRead(t *testing.T) {
 		guide, _ := os.ReadFile(filepath.Join(ws, "files", "guide.md"))
 		os.WriteFile(filepath.Join(ws, "outbox", "guide.md"), guide, fileMode)
 		os.WriteFile(filepath.Join(ws, "files", "ledger.md"), []byte("ledger"), fileMode)
+		os.MkdirAll(filepath.Join(ws, "scratch"), dirMode)
+		os.WriteFile(filepath.Join(ws, "scratch", "outputs.json"), []byte(`{
+			"files/ledger.md": "Started the Q3 ledger.\nIt has one line.",
+			"outbox/message v2.md": "Added a note to the message.",
+			"outbox/guide.md": "Nothing changed, said anyway."
+		}`), fileMode)
 	}
 	r.runner.mu.Unlock()
 	th, d := r.replied("Q3 close")
@@ -185,10 +202,40 @@ func TestAnAgentsReplyListsItsOutputsUntilRead(t *testing.T) {
 	r.pass()
 	raw := strings.ReplaceAll(string(r.send.raw[d.MessageID]), "=\r\n", "")
 	link := "Open in Fount: https://fount.sh/t#" + r.w.ID + "/" + th.ID
-	for _, want := range []string{"Changes\r\n- guide.md: unchanged\r\n- ledger.md: new\r\n- message v2.md: changed", `filename="ledger.md"`, link} {
+	changes := "Changes\r\n- guide.md: unchanged\r\n- ledger.md: Started the Q3 ledger.\r\n- message v2.md: Added a note to the message."
+	for _, want := range []string{changes, `filename="ledger.md"`, link} {
 		if !strings.Contains(raw, want) {
 			t.Errorf("the reply lacks %q:\n%s", want, raw)
 		}
+	}
+	if strings.Contains(raw, "outputs.json") {
+		t.Errorf("the summaries went with the reply:\n%s", raw)
+	}
+	// The summaries stay with the outputs: on the turn's files, the draft's
+	// and the sent email's.
+	notes := map[string][]string{}
+	for _, e := range th.display(0) {
+		var files []attachmentView
+		switch v := e.(type) {
+		case turnView:
+			files = v.Files
+		case draftView:
+			files = v.Files
+		case mailOutView:
+			files = v.Files
+		default:
+			continue
+		}
+		for _, f := range files {
+			notes[f.Name] = append(notes[f.Name], f.Note)
+		}
+	}
+	ledger := "Started the Q3 ledger."
+	if got := notes["ledger.md"]; !slices.Equal(got, []string{ledger, ledger, ledger}) {
+		t.Errorf("ledger.md's notes %q (all %v)", got, notes)
+	}
+	if got := notes["guide.md"]; !slices.Equal(got, []string{"", "", ""}) {
+		t.Errorf("an unchanged copy has notes %q", got)
 	}
 	if strings.Contains(raw, "Attached\r\n") {
 		t.Errorf("a result names its files twice:\n%s", raw)
