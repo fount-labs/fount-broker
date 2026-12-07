@@ -438,7 +438,12 @@ func (th *threadRecord) followJobs(jobs map[string]jobView, left func(jobID stri
 				live.State = turnCancelled
 			}
 		}
-		if cur.State == JobFailed {
+		switch {
+		case cur.State == JobFailed && cur.Error == errJobTimedOut.Error():
+			if err := th.event(rev, now, eventJobTimedOut, map[string]string{"jobId": j.ID}); err != nil {
+				return changed, err
+			}
+		case cur.State == JobFailed:
 			args := map[string]string{"jobId": j.ID}
 			if cur.Error != "" {
 				args["error"] = cur.Error
@@ -777,6 +782,8 @@ func eventText(code string, args map[string]string) string {
 			return "The job failed: " + args["error"]
 		}
 		return "The job failed."
+	case eventJobTimedOut:
+		return timedOutReply
 	}
 	return strings.ReplaceAll(code, "_", " ")
 }

@@ -265,10 +265,24 @@ func (c *Coordinator) afterFollow(t *Tree, th *threadRecord, now time.Time) (boo
 		changed = changed || made
 	}
 	for _, j := range th.Jobs {
-		if j.State == JobFailed {
-			if err := c.problemNotice(t, th.WorkerID, th.ID, noticeJobFailed, j.ID, now); err != nil {
+		if j.State != JobFailed {
+			continue
+		}
+		if th.timedOut(j.ID) && th.requesterOf(j.ID) != "" {
+			if th.draftFor(j.ID) != nil {
+				continue
+			}
+			made, err := c.makeDraft(t, th, mb, rs, s, threadEntry{Kind: entryTurn, JobID: j.ID, Text: timedOutReply}, rev, now)
+			if err != nil {
 				return false, err
 			}
+			if made {
+				changed = true
+				continue
+			}
+		}
+		if err := c.problemNotice(t, th.WorkerID, th.ID, noticeJobFailed, j.ID, now); err != nil {
+			return false, err
 		}
 	}
 	asked, err := c.askQuestions(t, th, mb, rs, s, rev, now)
@@ -285,6 +299,21 @@ func (c *Coordinator) afterFollow(t *Tree, th *threadRecord, now time.Time) (boo
 func isRefusal(err error) bool {
 	var r refusal
 	return errors.As(err, &r)
+}
+
+// eventJobTimedOut records a job stopped at agentJobLimit on its thread.
+const eventJobTimedOut = "job_timed_out"
+
+// timedOutReply is what the agent emails a job's requesters when it stopped
+// the job at agentJobLimit: a reply like any other, by the same path
+// (makeDraft), with no files.
+const timedOutReply = "This took longer than 30 minutes and was stopped. Nothing was changed."
+
+// timedOut says jobID was stopped at agentJobLimit.
+func (th *threadRecord) timedOut(jobID string) bool {
+	return slices.ContainsFunc(th.Entries, func(e threadEntry) bool {
+		return e.Kind == entryEvent && e.Code == eventJobTimedOut && e.Args["jobId"] == jobID
+	})
 }
 
 // asked says a job's turn ended on a question, which isn't a reply, or that

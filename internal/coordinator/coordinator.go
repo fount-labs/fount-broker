@@ -129,7 +129,22 @@ type Coordinator struct {
 	owedAway      map[string]uint64
 	lastOwedCount time.Time
 	counting      bool
+	// jobLimit is how long a job may run, agentJobLimit unless a test sets
+	// it before queueing jobs. Read under mu.
+	jobLimit time.Duration
 }
+
+// agentJobLimit is the longest a job runs, index step and agent together
+// (fount docs/plans/email-only-agents.md C9). It is fixed, not a setting. At
+// the limit the coordinator ends the job's context, which closes a runner
+// enclave's connection and so kills the sandbox; the job keeps no outputs,
+// and its agent emails the thread's requesters that it was stopped
+// (timedOutReply).
+const agentJobLimit = 30 * time.Minute
+
+// errJobTimedOut is a job stopped at agentJobLimit. Its text is the job's
+// Error, by which its thread knows it (followJobs).
+var errJobTimedOut = errors.New("the job took longer than 30 minutes and was stopped")
 
 // now is the team log's time: lists' age, records' at and recoveries' wait.
 func (c *Coordinator) now() time.Time {
@@ -168,7 +183,7 @@ func New(cfg Config) (*Coordinator, error) {
 	if cfg.Mail.Send && cfg.Mail.Service == nil {
 		return nil, errors.New("coordinator config: sending mail needs the mail loop's Service")
 	}
-	c := &Coordinator{cfg: cfg, state: state, busy: map[string]bool{}, accountJobs: map[string]int{}, locks: map[string]*sync.Mutex{}, cancels: map[string]context.CancelFunc{}, queued: map[string]string{}, wake: make(chan struct{}, 1), passkeyChallenges: map[string]*passkeyChallenge{}}
+	c := &Coordinator{cfg: cfg, state: state, busy: map[string]bool{}, accountJobs: map[string]int{}, locks: map[string]*sync.Mutex{}, cancels: map[string]context.CancelFunc{}, queued: map[string]string{}, wake: make(chan struct{}, 1), passkeyChallenges: map[string]*passkeyChallenge{}, jobLimit: agentJobLimit}
 	if cfg.Mail.Send {
 		c.sender = serviceSender{service: cfg.Mail.Service}
 		if c.cfg.Mail.Notices == nil {
@@ -516,7 +531,7 @@ func (c *Coordinator) schedule(ctx context.Context) {
 		c.busy[j.WorkerID] = true
 		c.accountJobs[w.Account]++
 		c.running.Add(1)
-		jobCtx, stop := context.WithCancel(ctx)
+		jobCtx, stop := context.WithTimeoutCause(ctx, c.jobLimit, errJobTimedOut)
 		c.cancels[j.ID] = stop
 		go c.execute(jobCtx, *j, *w, spec)
 	}
@@ -727,6 +742,7 @@ func (c *Coordinator) runJob(ctx context.Context, job Job, w Worker, spec JobSpe
 
 	result, runErr := c.cfg.Runner.Run(ctx, job.Runner, w.Account, dirs)
 	c.recordStep(job.ID, jobwire.ModeAgent, result)
+	timedOut := errors.Is(context.Cause(ctx), errJobTimedOut)
 	thread := ""
 	if scope != nil {
 		thread = scope.thread
@@ -738,10 +754,11 @@ func (c *Coordinator) runJob(ctx context.Context, job Job, w Worker, spec JobSpe
 		}}
 	}
 	noCredits := runErr == nil && result.ExitCode == exitNoCredits
-	if c.cancelled(job.ID) || noCredits {
+	if c.cancelled(job.ID) || noCredits || timedOut {
 		// A cancelled job's outputs are dropped, as are those of one that
-		// stopped for credits, which runs again from the start; their logs
-		// are kept.
+		// stopped for credits, which runs again from the start, and of one
+		// stopped at the limit, whose partial files nobody asked for; their
+		// logs are kept.
 		results = &Results{Writes: map[string][]byte{}}
 	}
 	if scope != nil {
@@ -767,6 +784,8 @@ func (c *Coordinator) runJob(ctx context.Context, job Job, w Worker, spec JobSpe
 	switch {
 	case c.cancelled(job.ID):
 		return kept, dropped, scoped, nil
+	case timedOut:
+		return kept, dropped, scoped, errJobTimedOut
 	case runErr != nil:
 		return kept, dropped, scoped, runErr
 	case noCredits:
