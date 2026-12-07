@@ -37,27 +37,31 @@ func (c *Coordinator) ownersLocked(workerID, address string) []string {
 	return owners
 }
 
-// ownersKnown is ownersOf, and how many accounts would be owners but have
-// no verified email kept yet: the list isn't known in full until they
-// connect.
-func (c *Coordinator) ownersKnown(workerID, address string) ([]string, int) {
+// ownersKnown is ownersOf, or an error when its team's state can't be read
+// and nothing is known of them.
+func (c *Coordinator) ownersKnown(workerID, address string) ([]string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.ownersKnownLocked(workerID, address)
 }
 
-func (c *Coordinator) ownersKnownLocked(workerID, address string) ([]string, int) {
+// ownersKnownLocked is ownersKnown with c.mu held. An account with no
+// verified email kept yet isn't an owner until it connects.
+func (c *Coordinator) ownersKnownLocked(workerID, address string) ([]string, error) {
 	w, ok := c.state.Workers[workerID]
 	if !ok {
-		return nil, 0
+		return nil, nil
 	}
 	var accounts []string
 	if w.Team == "" {
 		accounts = append(accounts, w.Account)
 	} else {
 		st, err := c.teamState(w.Team)
-		if err != nil || st.deleted {
-			return nil, 0
+		if err != nil {
+			return nil, err
+		}
+		if st.deleted {
+			return nil, nil
 		}
 		unseated := c.unseated(w.Team, st, c.now())
 		for _, m := range st.members {
@@ -67,20 +71,15 @@ func (c *Coordinator) ownersKnownLocked(workerID, address string) ([]string, int
 		}
 	}
 	var out []string
-	unknown := 0
 	for _, a := range accounts {
 		addr := c.verifiedEmail(a)
-		if addr == "" {
-			unknown++
-			continue
-		}
-		if slices.Contains(out, addr) || strings.EqualFold(domainOf(addr), domainOf(address)) {
+		if addr == "" || slices.Contains(out, addr) || strings.EqualFold(domainOf(addr), domainOf(address)) {
 			continue
 		}
 		out = append(out, addr)
 	}
 	slices.Sort(out)
-	return out, unknown
+	return out, nil
 }
 
 // isOwner says addr is one of owners.

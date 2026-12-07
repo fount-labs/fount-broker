@@ -163,65 +163,114 @@ func TestTheEdgesPauseShows(t *testing.T) {
 	}
 }
 
-// A worker whose owner hasn't connected with a verified email yet keeps the
-// list the edge has: an empty first list would refuse all its mail. It goes
-// once the email arrives.
-func TestOwnersWaitForAVerifiedEmail(t *testing.T) {
+// An account with no verified email kept isn't an owner yet: the edge's
+// list is empty until it connects, then it is the account's email.
+func TestAnOwnerIsKnownByAVerifiedEmail(t *testing.T) {
 	r := genRig(t, MailConfig{})
-	w, err := r.c.CreateWorker("acct_1", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mb := newMailbox(t, testWorkerAddr)
-	r.edge.register(mb)
-	if err := r.c.SetMailbox(w.ID, mb); err != nil {
-		t.Fatal(err)
-	}
-	r.edge.coord.SetRouting(mb.MailboxID, 3, []string{"dana@example.com", "old@example.com"})
+	w, mb := r.worker()
+	r.forgetEmail(w.Account)
 	r.pass()
-	if e := r.edge.coord.Mailbox(mb.MailboxID); e.RoutingVersion != 3 || fmt.Sprint(e.Owners) != "[dana@example.com old@example.com]" {
-		t.Fatalf("the edge's list was replaced: %d %v", e.RoutingVersion, e.Owners)
-	}
-	if s := r.settings(w.ID); s.OwnersSent {
-		t.Fatalf("settings %+v", s)
-	}
-
-	r.c.noteVerifiedEmail(w.Account, "dana@example.com")
-	r.pass()
-	if e := r.edge.coord.Mailbox(mb.MailboxID); fmt.Sprint(e.Owners) != "[dana@example.com]" {
+	if e := r.edge.coord.Mailbox(mb.MailboxID); len(e.Owners) != 0 {
 		t.Fatalf("edge holds %v", e.Owners)
 	}
 	if s := r.settings(w.ID); !s.OwnersSent {
 		t.Fatalf("settings %+v", s)
 	}
+	r.c.noteVerifiedEmail(w.Account, "dana@new.example")
+	r.pass()
+	if e := r.edge.coord.Mailbox(mb.MailboxID); fmt.Sprint(e.Owners) != "[dana@new.example]" {
+		t.Fatalf("edge holds %v", e.Owners)
+	}
 }
 
-// A team's first owners go together when the edge already had them, as
-// requesters or members to notify: re-adding them one per pass would leave
-// the rest refused meanwhile, and queue the edge's owner notices.
-func TestTheFirstOwnersCountTheEdgesOldList(t *testing.T) {
+// forgetEmail drops account's verified email, as for an account that hasn't
+// connected since emails were kept.
+func (r *mailRig) forgetEmail(account string) {
+	r.c.mu.Lock()
+	delete(r.c.state.AccountEmails, account)
+	r.c.mu.Unlock()
+}
+
+// sentOwners has the settings and the edge say the edge took owners.
+func (r *mailRig) sentOwners(w Worker, mb Mailbox, owners ...string) {
+	r.t.Helper()
+	r.edge.coord.SetRouting(mb.MailboxID, 2, owners)
+	if err := r.c.changeMailSettings(w.ID, func(s *MailSettings) bool {
+		s.OwnersSent, s.EdgeOwners, s.RoutingVersion = true, owners, 2
+		return true
+	}); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// The last known owner leaving comes off the edge's list even while
+// another member hasn't connected with a verified email: an empty list is
+// right when no known person owns the worker.
+func TestTheLastKnownOwnerComesOffWhileAnotherIsUnknown(t *testing.T) {
 	r := newTeamMailRig(t, modeFull)
 	r.join()
-	r.edge.coord.LimitNewOwners(1)
-	if err := r.c.change(r.w.ID, anyDevice, func(tr *Tree) error {
-		s, err := loadMailSettings(tr)
-		if err != nil {
-			return err
-		}
-		s.OwnersSent, s.EdgeOwners = false, nil
-		s.OldRequesters = []oldRequester{{Address: "Dana@example.com"}}
-		s.OldNoticeOwners = []string{"maria@example.com"}
-		return writeJSON(tr, mailSettingsPath, s)
-	}); err != nil {
+	r.forgetEmail("acme")
+	r.sentOwners(r.w, r.mb, "maria@example.com")
+	r.tt.drop("m_reviewer")
+	if err := r.tt.push(r.owner, "acme", nil); err != nil {
 		t.Fatal(err)
 	}
-	r.edge.coord.SetRouting(r.mb.MailboxID, 2, []string{"dana@example.com", "maria@example.com"})
 	r.pass()
-	if got := r.edgeOwners(); got != "[dana@example.com maria@example.com]" {
+	if got := r.edgeOwners(); got != "[]" {
 		t.Fatalf("edge holds %s", got)
 	}
-	s := r.settings(r.w.ID)
-	if !s.OwnersSent || len(s.OldRequesters) != 0 || len(s.OldNoticeOwners) != 0 {
-		t.Fatalf("settings %+v", s)
+}
+
+// joinUnknown lists maria with her device, but her account has no verified
+// email kept yet.
+func (r *teamMailRig) joinUnknown() {
+	r.t.Helper()
+	r.tt.set("m_reviewer", "maria", RoleReviewer, r.reviewer)
+	if err := r.tt.push(r.owner, "acme", nil); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// A worker sends its known owners at once, whoever else isn't known yet.
+func TestAWorkerSendsItsKnownOwnersAtOnce(t *testing.T) {
+	r := newTeamMailRig(t, modeFull)
+	r.joinUnknown()
+	r.pass()
+	if got := r.edgeOwners(); got != "[dana@example.com]" {
+		t.Fatalf("edge holds %s", got)
+	}
+}
+
+// A known member leaving comes off while another member isn't known yet.
+func TestARemovalGoesWhileAnotherMemberIsUnknown(t *testing.T) {
+	r := newTeamMailRig(t, modeFull)
+	bob := newTestDevice(t)
+	r.c.noteVerifiedEmail("bob", "bob@example.com")
+	r.tt.set("m_bob", "bob", RoleReviewer, bob)
+	r.joinUnknown()
+	r.sentOwners(r.w, r.mb, "bob@example.com", "dana@example.com")
+	r.tt.drop("m_bob")
+	if err := r.tt.push(r.owner, "acme", nil); err != nil {
+		t.Fatal(err)
+	}
+	r.pass()
+	if got := r.edgeOwners(); got != "[dana@example.com]" {
+		t.Fatalf("after bob left the edge holds %s", got)
+	}
+}
+
+// A team whose state can't be read sends no list: nothing is known of its
+// owners, and an empty list would refuse their mail.
+func TestAnUnreadableTeamSendsNoOwners(t *testing.T) {
+	r := newTeamMailRig(t, modeFull)
+	r.sentOwners(r.w, r.mb, "dana@example.com")
+	r.c.mu.Lock()
+	team := r.c.state.Teams["acme"]
+	team.state = nil
+	team.Log[0].Seq = 99
+	r.c.mu.Unlock()
+	r.pass()
+	if got := r.edgeOwners(); got != "[dana@example.com]" {
+		t.Fatalf("edge holds %s", got)
 	}
 }
