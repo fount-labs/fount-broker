@@ -499,9 +499,25 @@ func (c *Coordinator) refreshTeamBilling(ctx context.Context, team string) (Team
 	if prev == nil || prev.Status != next.Status {
 		log.Printf("team billing: a team's billing is now %q", next.Status)
 	}
+	if c.mail != nil && seatsMoved(prev, &next) {
+		// Who holds a seat is who owns the team's workers (owners.go): their
+		// next mail pass sends the edge the list.
+		for id, w := range c.state.Workers {
+			if w.Team == team {
+				c.mail.kick(id)
+			}
+		}
+	}
 	// A team that pays again may have jobs waiting (admission.go).
 	c.poke()
 	return next, err
+}
+
+// seatsMoved says a billing answer may change which members hold a seat.
+// The grace ending is seen by the mail loop's sweep.
+func seatsMoved(prev, next *TeamBilling) bool {
+	return prev == nil || prev.Seats != next.Seats || prev.Status != next.Status ||
+		!prev.OverSeatsSince.Equal(next.OverSeatsSince) || !prev.WithinSeatsSince.Equal(next.WithinSeatsSince)
 }
 
 // BillingStatement signs a statement of kind for the caller's account in
