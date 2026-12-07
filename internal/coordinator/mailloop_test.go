@@ -300,6 +300,9 @@ type mailRunner struct {
 	webs []*jobweb.Web
 	// block makes each agent job, after act, run until its context ends.
 	block bool
+	// late makes a blocked job end well once its context has ended: a run
+	// that finished as the limit passed.
+	late bool
 }
 
 func (r *mailRunner) Run(ctx context.Context, _, _ string, job JobDirs) (RunResult, error) {
@@ -335,7 +338,7 @@ func (r *mailRunner) Run(ctx context.Context, _, _ string, job JobDirs) (RunResu
 		return nil
 	})
 	r.indexes, r.sessions = append(r.indexes, index), append(r.sessions, rj.SessionID)
-	events, act, exit, block := r.events, r.act, 0, r.block
+	events, act, exit, block, late := r.events, r.act, 0, r.block, r.late
 	if len(r.exits) > 0 {
 		exit, r.exits = r.exits[0], r.exits[1:]
 	}
@@ -345,6 +348,9 @@ func (r *mailRunner) Run(ctx context.Context, _, _ string, job JobDirs) (RunResu
 	}
 	if block {
 		<-ctx.Done()
+		if late {
+			return RunResult{Events: events}, nil
+		}
 		return RunResult{Events: events}, ctx.Err()
 	}
 	return RunResult{Events: events, ExitCode: exit}, nil

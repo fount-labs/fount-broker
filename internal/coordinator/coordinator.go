@@ -742,7 +742,9 @@ func (c *Coordinator) runJob(ctx context.Context, job Job, w Worker, spec JobSpe
 
 	result, runErr := c.cfg.Runner.Run(ctx, job.Runner, w.Account, dirs)
 	c.recordStep(job.ID, jobwire.ModeAgent, result)
-	timedOut := errors.Is(context.Cause(ctx), errJobTimedOut)
+	// Stopped at the limit only if the run didn't end well: one that
+	// finished as the limit passed keeps its work.
+	timedOut := errors.Is(context.Cause(ctx), errJobTimedOut) && (runErr != nil || result.ExitCode != 0)
 	thread := ""
 	if scope != nil {
 		thread = scope.thread
@@ -778,6 +780,10 @@ func (c *Coordinator) runJob(ctx context.Context, job Job, w Worker, spec JobSpe
 	}
 	// The error isn't logged: it can name the worker's files.
 	if err := c.change(w.ID, anyDevice, func(t *Tree) error { return apply(t, results) }); err != nil {
+		if timedOut {
+			// Its owners hear it was stopped, which it was.
+			return 0, 0, false, errJobTimedOut
+		}
 		return 0, 0, false, errors.New("couldn't keep the job's results")
 	}
 	kept, dropped, scoped = len(results.Writes), len(results.Dropped), scope != nil

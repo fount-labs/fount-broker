@@ -100,6 +100,35 @@ func TestAJobPastTheLimitIsStoppedAndTheOwnersTold(t *testing.T) {
 	}
 }
 
+// A run that ended well is kept even when the limit passed before it was
+// checked: the limit stops a job, it doesn't take a finished one's work.
+func TestARunThatEndedWellAtTheLimitKeepsItsWork(t *testing.T) {
+	r := newAgentSendRig(t)
+	r.c.mu.Lock()
+	r.c.jobLimit = 200 * time.Millisecond
+	r.c.mu.Unlock()
+	r.runner.mu.Lock()
+	r.runner.block, r.runner.late = true, true
+	r.runner.act = func(ws string) {
+		os.MkdirAll(filepath.Join(ws, "outbox"), dirMode)
+		os.WriteFile(filepath.Join(ws, "outbox", "ledger.md"), []byte("done"), fileMode)
+	}
+	r.runner.mu.Unlock()
+	id := r.edge.deliver(r.mb, email{from: "dana@example.com", to: testWorkerAddr, subject: "Q3 close"})
+	r.pass()
+	job := mailJobID(id)
+	waitJob(r.t, r.c, job)
+	if j, _ := r.c.Job(job); j.State != JobFinished {
+		t.Fatalf("job %+v", j)
+	}
+	r.c.view(r.w.ID, anyDevice, func(tr *Tree) error {
+		if kept := tr.List(jobOutbox(job)); len(kept) != 1 {
+			t.Errorf("outputs kept: %v", kept)
+		}
+		return nil
+	})
+}
+
 func TestTheJobLimitIsThirtyMinutes(t *testing.T) {
 	if agentJobLimit != 30*time.Minute {
 		t.Fatalf("limit %v", agentJobLimit)
