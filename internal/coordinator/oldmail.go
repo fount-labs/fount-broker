@@ -12,7 +12,8 @@ import (
 // it, and MailSettings.OwnersOnly says it was:
 //
 //   - held mail's folders (record/mail/held/): mail that didn't run then
-//     isn't run now;
+//     isn't run now, and its entries say it was dropped, so the thread
+//     isn't left held;
 //   - drafts waiting for a reviewer, and their unsent bytes: nothing
 //     approves them now;
 //   - questions waiting in Fount: they are answered only by email;
@@ -94,6 +95,9 @@ func (c *Coordinator) dropOldThread(t *Tree, id string, now time.Time) error {
 				return err
 			}
 			e.Draft.State, e.Draft.Discarded, e.Rev = draftDiscarded, &decidedBy{By: "Fount Cloud", At: now}, rev
+			changed = true
+		case e.Kind == entryMail && e.Mail != nil && e.Mail.Held == heldWaiting:
+			e.Mail.Held, e.Rev = heldDropped, rev
 			changed = true
 		case e.Kind == entryQuestion && e.State == questionOpen && e.InFount:
 			e.State, e.Rev = questionClosed, rev

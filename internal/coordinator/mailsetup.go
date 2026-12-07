@@ -273,7 +273,7 @@ func writeMailSetup(t *Tree, s *MailSetup, device string, now time.Time) error {
 		return err
 	}
 	rs.Revision++
-	rs.Owner, rs.Firm = s.Reply.Owner, s.Reply.Firm
+	rs.Firm = s.Reply.Firm
 	if err := writeJSON(t, replySettingsPath, rs); err != nil {
 		return err
 	}

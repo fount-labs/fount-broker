@@ -11,9 +11,9 @@ import (
 // A received email on a thread is one entry, kind "mail": the edge's id for
 // it, who the edge's check says sent it, what was decided, and its folder in
 // the thread, where intake (C) put message.eml, message.md and its
-// attachments. The coordinator parses no email. Mail that may not run by
-// itself waits on its thread, held, for runHeldMail or addRequester
-// (mailops.go).
+// attachments. The coordinator parses no email. Mail from before owners
+// were worked out may say it was held, waiting for someone; none is now
+// (oldmail.go).
 type mailEntry struct {
 	EdgeID     string `json:"edgeId"`
 	ReceivedAt int64  `json:"receivedAt"`
@@ -31,8 +31,9 @@ type mailEntry struct {
 	// Verdict and Reason are message-format.md §6.3's, as decide words them.
 	Verdict string `json:"verdict"`
 	Reason  string `json:"reason,omitempty"`
-	// Held is "held" while it waits for someone, then "run" or "added".
-	// Empty for mail that ran by itself or needs nothing.
+	// Held is "held" while it waits for someone, then "run" or "added", or
+	// "dropped" once held mail was dropped with owners (oldmail.go). Empty
+	// for mail that ran by itself or needs nothing.
 	Held string `json:"held,omitempty"`
 	// Folder is the email's folder in the thread, "<nn> <date> <who>"
 	// (names.go), named once when it is placed. While the email is held it
@@ -72,6 +73,7 @@ func (m *mailEntry) references() []string {
 const (
 	heldWaiting = "held"
 	heldAdded   = "added"
+	heldDropped = "dropped"
 
 	intakePending = "pending"
 	intakeQueued  = "queued"

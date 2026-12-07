@@ -14,7 +14,7 @@ func TestWhatCameBeforeOwnersIsDroppedOnce(t *testing.T) {
 	if e.Draft.State != draftPending {
 		t.Fatalf("the draft %+v", e.Draft)
 	}
-	var qID string
+	var qID, heldID string
 	if err := r.c.change(r.w.ID, anyDevice, func(tr *Tree) error {
 		if err := tr.Write(heldMailDir+th.ID+"/1/message.eml", []byte("held")); err != nil {
 			return err
@@ -25,6 +25,9 @@ func TestWhatCameBeforeOwnersIsDroppedOnce(t *testing.T) {
 		}
 		rev := th.Revision + 1
 		if qID, err = th.push(rev, time.Now(), threadEntry{Kind: entryQuestion, State: questionOpen, WaitID: "call_1", Text: "Which month?", InFount: true}); err != nil {
+			return err
+		}
+		if heldID, err = th.push(rev, time.Now(), threadEntry{Kind: entryMail, Mail: &mailEntry{EdgeID: "e_held", Sender: "eve@else.example", Held: heldWaiting, Folder: "2 held"}}); err != nil {
 			return err
 		}
 		th.finish(rev, time.Now())
@@ -63,6 +66,9 @@ func TestWhatCameBeforeOwnersIsDroppedOnce(t *testing.T) {
 	}
 	if q := th.entry(qID); q.State != questionClosed {
 		t.Fatalf("the question %+v", q)
+	}
+	if m := th.entry(heldID).Mail; m.Held != heldDropped || th.status() == StatusHeld {
+		t.Fatalf("the held mail %+v, thread %s", m, th.status())
 	}
 	rs, _ := loadReplySettings(tree)
 	s, _ := loadMailSettings(tree)
