@@ -46,6 +46,9 @@ type State struct {
 	// Credits are the accounts whose jobs wait for credits (credits.go), by
 	// account.
 	Credits map[string]*CreditsWait `json:"credits,omitempty"`
+	// AccountEmails are the verified emails accounts last connected with
+	// (accountemail.go), by account.
+	AccountEmails map[string]AccountEmail `json:"accountEmails,omitempty"`
 	// Saves counts the saves of this state, so a volume behind the newest
 	// backup of it is seen at boot (countedtree.go).
 	Saves uint64 `json:"saves,omitempty"`
