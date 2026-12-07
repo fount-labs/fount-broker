@@ -246,7 +246,9 @@ func (c *Coordinator) afterFollow(t *Tree, th *threadRecord, now time.Time) (boo
 	rev, changed := th.Revision+1, false
 	for i := 0; i < len(th.Entries); i++ {
 		e := th.Entries[i]
-		if !th.answered(e) || th.requesterOf(e.JobID) == "" || th.draftFor(e.JobID) != nil || th.told(e.JobID) {
+		if !s.OwnersOnly || !th.answered(e) || th.requesterOf(e.JobID) == "" || th.draftFor(e.JobID) != nil || th.told(e.JobID) {
+			// A turn that ended before owners were worked out gets no
+			// reply: dropOldMail marks its job told.
 			continue
 		}
 		made, err := c.makeDraft(t, th, mb, rs, mailable, e, rev, now)

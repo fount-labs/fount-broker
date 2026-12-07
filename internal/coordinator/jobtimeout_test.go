@@ -3,6 +3,7 @@ package coordinator
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -205,32 +206,56 @@ func TestAFailureNobodyCouldBeToldStaysOwed(t *testing.T) {
 	}
 }
 
-// Jobs that failed before owners were worked out never send a notice.
+// notOwnersOnly has the worker's settings say what its tree kept from
+// before owners hasn't been dropped yet.
+func (r *sendRig) notOwnersOnly() {
+	r.t.Helper()
+	if err := r.c.changeMailSettings(r.w.ID, func(s *MailSettings) bool {
+		s.OwnersOnly = false
+		return true
+	}); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// Before what the tree kept from before owners is dropped, a job that
+// failed sends no notice: the cleanup decides what was told.
 func TestJobsFailedBeforeOwnersSendNothing(t *testing.T) {
 	r := newAgentSendRig(t)
 	th, _ := r.replied("Q3 close")
+	r.notOwnersOnly()
+	r.followFailed(th.ID, "job_old", "dana@example.com")
+	if got := r.failedTo("dana@example.com"); len(got) != 0 {
+		t.Fatalf("an old failure was told: %v", got)
+	}
+}
+
+// Nor does a turn that ended then get a reply drafted.
+func TestTurnsEndedBeforeOwnersDraftNothing(t *testing.T) {
+	r := newAgentSendRig(t)
+	th, _ := r.replied("Q3 close")
+	r.notOwnersOnly()
+	drafts := 0
 	if err := r.c.change(r.w.ID, anyDevice, func(tr *Tree) error {
 		th, err := loadThread(tr, th.ID)
 		if err != nil {
 			return err
 		}
-		th.Jobs = append(th.Jobs, threadJob{ID: "job_old", State: JobFailed, Rev: th.Revision})
-		if err := saveThread(tr, th); err != nil {
+		th.Entries = slices.DeleteFunc(th.Entries, func(e threadEntry) bool { return e.Kind == entryDraft })
+		if _, err := r.c.afterFollow(tr, th, time.Now().UTC()); err != nil {
 			return err
 		}
-		s, err := loadMailSettings(tr)
-		if err != nil {
-			return err
+		for _, e := range th.Entries {
+			if e.Kind == entryDraft {
+				drafts++
+			}
 		}
-		s.OwnersOnly = false
-		return writeJSON(tr, mailSettingsPath, s)
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	r.pass()
-	r.followFailed(th.ID, "", "dana@example.com")
-	if got := r.failedTo("dana@example.com"); len(got) != 0 {
-		t.Fatalf("an old failure was told: %v", got)
+	if drafts != 0 {
+		t.Fatalf("%d drafts made before owners", drafts)
 	}
 }
 
