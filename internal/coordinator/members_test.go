@@ -473,6 +473,7 @@ func TestEveryOperationChecksTheRole(t *testing.T) {
 		{"POST", base + "/threads/thr_0123456789abcdef01234567/ops", `{"opId":"op_x","threadId":"thr_0123456789abcdef01234567","baseRevision":0,"kind":"setThreadReplyMode","args":{}}`, 403, 403},
 		{"POST", base + "/threads/thr_0123456789abcdef01234567/ops", `{"opId":"op_x","threadId":"thr_0123456789abcdef01234567","baseRevision":0,"kind":"approveDraft","args":{}}`, 400, 400},
 		{"POST", base + "/ops", `{"opId":"op_mode","kind":"setReplyMode","args":{"mode":"notify","baseRevision":0}}`, 403, 200},
+		{"POST", base + "/ops", `{"opId":"op_model","kind":"setModel","args":{"model":"glm-5-3","baseRevision":0}}`, 403, 200},
 		// The worker not assigned to the reviewer: as if there were none.
 		{"GET", "/v1/workers/" + f.w2.ID, "", 404, 200},
 		{"GET", "/v1/workers/" + f.w2.ID + "/threads", "", 404, 200},

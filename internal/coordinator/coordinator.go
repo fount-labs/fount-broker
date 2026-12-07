@@ -698,6 +698,9 @@ func (c *Coordinator) runJob(ctx context.Context, job Job, w Worker, spec JobSpe
 		if spec.Web, err = jobWebOf(t); err != nil {
 			return err
 		}
+		if spec.Config, err = jobConfigOf(t, spec.Config); err != nil {
+			return err
+		}
 		if given, err = materializeScoped(t, dirs, scope); err != nil {
 			return err
 		}
