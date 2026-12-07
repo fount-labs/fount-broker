@@ -16,7 +16,10 @@ import (
 //   - drafts waiting for a reviewer, and their unsent bytes: nothing
 //     approves them now;
 //   - questions waiting in Fount: they are answered only by email;
-//   - the reply owner: owners are worked out, not kept.
+//   - the reply owner: owners are worked out, not kept;
+//   - replies and failure notices not yet sent for jobs that had ended:
+//     each job that had is marked told (threadJob.Told), so nothing from
+//     before is sent late, to owners who weren't its requesters.
 
 // heldMailDir is where held mail's folders were, by thread.
 const heldMailDir = prefixMailRecord + "held/"
@@ -66,8 +69,9 @@ func (c *Coordinator) dropOldMail(workerID string) error {
 	})
 }
 
-// dropOldThread discards thread id's drafts waiting for a reviewer and
-// closes its questions waiting in Fount, at one new revision.
+// dropOldThread discards thread id's drafts waiting for a reviewer, closes
+// its questions waiting in Fount and marks its ended jobs told, at one new
+// revision.
 func (c *Coordinator) dropOldThread(t *Tree, id string, now time.Time) error {
 	th, err := loadThread(t, id)
 	if errors.Is(err, ErrNoThread) {
@@ -77,6 +81,11 @@ func (c *Coordinator) dropOldThread(t *Tree, id string, now time.Time) error {
 		return err
 	}
 	rev, changed := th.Revision+1, false
+	for i := range th.Jobs {
+		if j := &th.Jobs[i]; !j.unfinished() && !j.Told {
+			j.Told, changed = true, true
+		}
+	}
 	for i := range th.Entries {
 		e := &th.Entries[i]
 		switch {

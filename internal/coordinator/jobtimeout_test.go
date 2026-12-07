@@ -111,3 +111,90 @@ func TestTheJobLimitIsThirtyMinutes(t *testing.T) {
 		t.Fatalf("a coordinator's limit %v", c.jobLimit)
 	}
 }
+
+// followFailed adds a failed job to th's jobs, with th's participants set to
+// participants, and follows th as a job change would.
+func (r *sendRig) followFailed(thID, jobID string, participants ...string) {
+	r.t.Helper()
+	if err := r.c.change(r.w.ID, anyDevice, func(tr *Tree) error {
+		th, err := loadThread(tr, thID)
+		if err != nil {
+			return err
+		}
+		th.Participants = participants
+		if jobID != "" && th.job(jobID) == nil {
+			th.Jobs = append(th.Jobs, threadJob{ID: jobID, State: JobFailed, Rev: th.Revision})
+		}
+		if _, err := r.c.afterFollow(tr, th, time.Now().UTC()); err != nil {
+			return err
+		}
+		return saveThread(tr, th)
+	}); err != nil {
+		r.t.Fatal(err)
+	}
+	r.pass()
+}
+
+// A failed job's owners are told once, when it fails: following the thread
+// again tells no one, and someone on the thread since isn't told of it.
+func TestAFailedJobIsToldOnce(t *testing.T) {
+	r := newAgentSendRig(t)
+	th, _ := r.replied("Q3 close")
+	r.followFailed(th.ID, "job_failed1", "dana@example.com")
+	if got := r.failedTo("dana@example.com"); len(got) != 1 {
+		t.Fatalf("failure notices %v", got)
+	}
+	r.followFailed(th.ID, "", "dana@example.com")
+	if got := r.failedTo("dana@example.com"); len(got) != 1 {
+		t.Fatalf("after following again %v", got)
+	}
+
+	r.followFailed(th.ID, "job_failed2")
+	r.followFailed(th.ID, "", "dana@example.com")
+	if got := r.failedTo("dana@example.com"); len(got) != 1 {
+		t.Fatalf("dana, on the thread since, was told of an earlier failure: %v", got)
+	}
+}
+
+// Jobs that failed before owners were worked out never send a notice.
+func TestJobsFailedBeforeOwnersSendNothing(t *testing.T) {
+	r := newAgentSendRig(t)
+	th, _ := r.replied("Q3 close")
+	if err := r.c.change(r.w.ID, anyDevice, func(tr *Tree) error {
+		th, err := loadThread(tr, th.ID)
+		if err != nil {
+			return err
+		}
+		th.Jobs = append(th.Jobs, threadJob{ID: "job_old", State: JobFailed, Rev: th.Revision})
+		if err := saveThread(tr, th); err != nil {
+			return err
+		}
+		s, err := loadMailSettings(tr)
+		if err != nil {
+			return err
+		}
+		s.OwnersOnly = false
+		return writeJSON(tr, mailSettingsPath, s)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.pass()
+	r.followFailed(th.ID, "", "dana@example.com")
+	if got := r.failedTo("dana@example.com"); len(got) != 0 {
+		t.Fatalf("an old failure was told: %v", got)
+	}
+}
+
+// failedTo is the failure notices delivered to address.
+func (r *sendRig) failedTo(address string) []string {
+	var out []string
+	for _, id := range r.send.sentTo(address, "Your request to") {
+		r.send.mu.Lock()
+		raw := string(r.send.raw[id])
+		r.send.mu.Unlock()
+		if subject, _, _ := strings.Cut(raw[strings.Index(raw, "Subject: "):], "\r\n"); strings.HasSuffix(subject, " failed") {
+			out = append(out, id)
+		}
+	}
+	return out
+}

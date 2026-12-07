@@ -171,6 +171,11 @@ type threadJob struct {
 	ID    string   `json:"id"`
 	State JobState `json:"state"`
 	Rev   uint64   `json:"rev"`
+	// Told says the job's end was dealt with for its owners: a failed or
+	// stopped job's notice was sent to the owners then on the thread, or it
+	// ended before owners were worked out (oldmail.go). Nothing is sent
+	// about it after.
+	Told bool `json:"told,omitempty"`
 }
 
 func (j threadJob) unfinished() bool { return j.State == JobQueued || j.State == JobRunning }

@@ -224,7 +224,7 @@ func ownMessageIDs(value, domain string) []string {
 // A turn asked for in Fount sends nothing. It changes th at one new
 // revision, or not at all.
 func (c *Coordinator) afterFollow(t *Tree, th *threadRecord, now time.Time) (bool, error) {
-	if len(th.Participants) == 0 && !slices.ContainsFunc(th.Jobs, func(j threadJob) bool { return j.State == JobFailed }) {
+	if len(th.Participants) == 0 && !slices.ContainsFunc(th.Jobs, func(j threadJob) bool { return j.State == JobFailed && !j.Told }) {
 		return false, nil
 	}
 	mb, err := loadMailbox(t)
@@ -246,7 +246,7 @@ func (c *Coordinator) afterFollow(t *Tree, th *threadRecord, now time.Time) (boo
 	rev, changed := th.Revision+1, false
 	for i := 0; i < len(th.Entries); i++ {
 		e := th.Entries[i]
-		if !th.answered(e) || th.requesterOf(e.JobID) == "" || th.draftFor(e.JobID) != nil {
+		if !th.answered(e) || th.requesterOf(e.JobID) == "" || th.draftFor(e.JobID) != nil || th.told(e.JobID) {
 			continue
 		}
 		made, err := c.makeDraft(t, th, mb, rs, mailable, e, rev, now)
@@ -255,8 +255,11 @@ func (c *Coordinator) afterFollow(t *Tree, th *threadRecord, now time.Time) (boo
 		}
 		changed = changed || made
 	}
-	for _, j := range th.Jobs {
-		if j.State != JobFailed {
+	for i := range th.Jobs {
+		j := &th.Jobs[i]
+		if j.State != JobFailed || j.Told || !s.OwnersOnly {
+			// A job that failed before owners were worked out is told by
+			// no one: dropOldMail marks it.
 			continue
 		}
 		kind := noticeJobFailed
@@ -266,6 +269,7 @@ func (c *Coordinator) afterFollow(t *Tree, th *threadRecord, now time.Time) (boo
 		if err := c.threadNotice(t, th, mb, rs, mailable, kind, j.ID, now); err != nil {
 			return false, err
 		}
+		j.Told, changed = true, true
 	}
 	asked, err := c.askQuestions(t, th, mb, rs, s, mailable, rev, now)
 	if err != nil {
@@ -276,6 +280,12 @@ func (c *Coordinator) afterFollow(t *Tree, th *threadRecord, now time.Time) (boo
 		th.finish(rev, now)
 	}
 	return changed, nil
+}
+
+// told says jobID's end was dealt with for its owners (threadJob.Told).
+func (th *threadRecord) told(jobID string) bool {
+	j := th.job(jobID)
+	return j != nil && j.Told
 }
 
 func isRefusal(err error) bool {
