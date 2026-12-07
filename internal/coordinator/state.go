@@ -46,6 +46,14 @@ type State struct {
 	// Credits are the accounts whose jobs wait for credits (credits.go), by
 	// account.
 	Credits map[string]*CreditsWait `json:"credits,omitempty"`
+	// AccountEmails are the verified emails accounts last connected with
+	// (accountemail.go), by account.
+	AccountEmails map[string]AccountEmail `json:"accountEmails,omitempty"`
+	// ProvedOwners are, by license, the owners whose signed mail has passed
+	// decide on one of the license's workers, and when first: the edge mails
+	// only an owner it has proved, and refuses a whole message with one it
+	// hasn't, so the coordinator mails no one else (owners.go).
+	ProvedOwners map[string]map[string]time.Time `json:"provedOwners,omitempty"`
 	// Saves counts the saves of this state, so a volume behind the newest
 	// backup of it is seen at boot (countedtree.go).
 	Saves uint64 `json:"saves,omitempty"`
@@ -130,6 +138,10 @@ type Job struct {
 	// Steps is what each sandbox the job ran took: the index step, if it ran,
 	// then the agent. It sizes the pool (m4-cloud-runners.md §5.2a).
 	Steps []StepUsage `json:"steps,omitempty"`
+	// Model is the model id the job ran on: its agent's (setModel), or the
+	// default's. Empty until it starts, and for a job whose settings name
+	// none.
+	Model string `json:"model,omitempty"`
 }
 
 // unfinished says j may still run: queued, running or waiting for credits.

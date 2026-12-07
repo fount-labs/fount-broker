@@ -394,7 +394,7 @@ func (c *Coordination) routing(w http.ResponseWriter, body []byte) {
 		return
 	}
 	for owner, domain := range req.Signers {
-		if !slices.Contains(req.Owners, owner) || domain == "" {
+		if !slices.Contains(req.Owners, owner) || !validSignerDomain(domain) {
 			refuse(http.StatusBadRequest, "", "a signer names no owner").Write(w)
 			return
 		}
@@ -772,4 +772,24 @@ func (c *Coordination) UseInvites(mailbox string, n int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.invites[mailbox] += n
+}
+
+// validSignerDomain is the edge's routing.ValidSignerDomain: a lowercase DNS
+// domain of at least two labels, each letters, digits and inner hyphens.
+func validSignerDomain(d string) bool {
+	labels := strings.Split(d, ".")
+	if len(d) > 253 || len(labels) < 2 {
+		return false
+	}
+	for _, l := range labels {
+		if l == "" || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
+			return false
+		}
+		for _, r := range l {
+			if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') {
+				return false
+			}
+		}
+	}
+	return true
 }

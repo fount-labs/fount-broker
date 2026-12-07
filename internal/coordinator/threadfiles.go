@@ -68,7 +68,7 @@ func (th *threadRecord) messages(t *Tree) []listedMessage {
 	var out []listedMessage
 	for _, e := range th.Entries {
 		switch {
-		case e.Kind == entryMail && e.Mail.Folder != "" && e.Mail.Held != heldWaiting && e.Mail.Held != heldAdded:
+		case e.Kind == entryMail && e.Mail.Folder != "" && e.Mail.Held != heldWaiting && e.Mail.Held != heldAdded && e.Mail.Held != heldDropped:
 			m := e.Mail
 			from := m.Sender
 			if name := oneLine(m.SenderName); name != "" {

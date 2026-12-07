@@ -39,8 +39,8 @@
 // starts and stops team runners (fount-infra docs/TEAM_RUNNERS.md).
 //
 // --job-config is the model settings, a JSON object passed to the runner
-// unread, of every job a thread operation (startThread, sendNote) starts: the
-// coordinator builds those jobs itself: a file, or the object itself when it
+// unread, of every job the coordinator builds itself (an email's, and a
+// question's resume): a file, or the object itself when it
 // starts with `{`, as a Tinfoil deploy can't ship a file. Without it they are
 // refused with NO_MODEL.
 //
@@ -180,7 +180,6 @@ func run() error {
 	mailEdgeHost := flag.String("mail-edge-host", policy.MailEdgeHost, "with --mail: the mail edge's hostname, such as the dev edge's. A flag, not an environment variable, so it is in the measured config")
 	mailEdgeRepo := flag.String("mail-edge-repo", policy.MailEdgeRepo, "with --mail: GitHub repository whose releases --mail-edge-host must run, checked against its attestation")
 	mailAuthority := flag.String("mail-generation-authority", "", "with --mail and --wrapping-key dev: a file holding the Ed25519 seed a dev edge has as COORDINATOR_AUTHORITY_KEY, made on first run, or env:NAME for a base64 seed in $NAME; the coordinator signs its own generation certificates with it, standing in for the vault")
-	openBase := flag.String("open-link-base", coordinator.DefaultOpenBase, "the https origin of every reply's Open in Fount link, <origin>/t#<worker>/<thread>. A flag, not an environment variable, so it is in the measured config")
 	audience := flag.String("client-audience", os.Getenv("FOUNT_CLIENT_AUDIENCE"), "with --client-listen: the coordinator's origin, https://<host>, which worker grants must name")
 	vol := volumeFlags{}
 	flag.StringVar(&vol.name, "volume", "", "the Tinfoil encrypted volume mount --dir is on, by its name in tinfoil-config.yml's volumes: the coordinator opens it before reading --dir, keyed from the vaults' wrapping key, or with --wrapping-key dev from the --mail-generation-authority seed")
@@ -437,7 +436,6 @@ func run() error {
 		Mail:        mailCfg,
 		Backup:      backups.config(dur),
 		TeamBilling: biller,
-		OpenBase:    *openBase,
 	}
 	c, err := newCoordinator(ctx, cfg, status)
 	if err != nil || ctx.Err() != nil {

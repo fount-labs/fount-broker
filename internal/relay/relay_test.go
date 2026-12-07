@@ -303,12 +303,12 @@ func TestTheSupervisorNeverSeesCredentials(t *testing.T) {
 	go r.Serve(ctx, jobL)
 	dirs := jobDirs(t)
 	dirs.Credentials = map[string]string{"license": "SECRET"}
-	dirs.Web = &jobweb.Web{Mode: jobweb.ModeFetch, URLs: []string{"https://typed.example/secret-page"}}
+	dirs.Web = &jobweb.Web{Mode: jobweb.ModeSearch}
 	coordinator.RemoteRunner{Addr: jobL.Addr().String()}.Run(context.Background(), "r", "acct1", dirs)
 	header := <-got
 	var j map[string]any
 	json.Unmarshal(header, &j)
-	if strings.Contains(string(header), "SECRET") || strings.Contains(string(header), "secret-page") || j["credentials"] != nil || j["web"] != nil || j["account"] != "acct1" {
+	if strings.Contains(string(header), "SECRET") || j["credentials"] != nil || j["web"] != nil || j["account"] != "acct1" {
 		t.Errorf("supervisor got %s", header)
 	}
 }
@@ -487,13 +487,11 @@ func TestAJobReachesOnlyItsOwnDestinations(t *testing.T) {
 		web     *jobweb.Web
 		reaches []string
 	}{
-		{"tinfoil, fetch", tinfoilJobFile, &jobweb.Web{Mode: jobweb.ModeFetch, URLs: []string{"https://typed.example/"}},
-			[]string{"tinfoil.chat_completions", "tinfoil.websearch", "tinfoil.webfetch"}},
 		{"tinfoil, search", tinfoilJobFile, &jobweb.Web{Mode: jobweb.ModeSearch}, []string{"tinfoil.chat_completions", "tinfoil.websearch"}},
 		{"tinfoil, off", tinfoilJobFile, &jobweb.Web{Mode: jobweb.ModeOff}, []string{"tinfoil.chat_completions"}},
 		{"tinfoil, an older coordinator's job", tinfoilJobFile, nil, []string{"tinfoil.chat_completions"}},
-		{"openrouter", `{"sessionId":"s","prompt":"p","config":{"route":"openrouter"}}`, &jobweb.Web{Mode: jobweb.ModeFetch}, nil},
-		{"no route", `{"sessionId":"s","prompt":"p","config":{}}`, &jobweb.Web{Mode: jobweb.ModeFetch}, nil},
+		{"openrouter", `{"sessionId":"s","prompt":"p","config":{"route":"openrouter"}}`, &jobweb.Web{Mode: jobweb.ModeSearch}, nil},
+		{"no route", `{"sessionId":"s","prompt":"p","config":{}}`, &jobweb.Web{Mode: jobweb.ModeSearch}, nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

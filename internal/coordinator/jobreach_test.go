@@ -82,27 +82,25 @@ func TestEachJobsBrokerReachesOnlyWhatItNeeds(t *testing.T) {
 	c, r, w := newReachCoordinator(t, tinfoilJobConfig)
 	tid := startThread(t, c, w, "op_start", "Summarize the files").ThreadID
 	waitThread(t, c, w, tid, "the turn", func(th *threadRecord) bool { return th.Status == StatusIdle })
-	if got, want := r.last(jobwire.ModeAgent), []string{"tinfoil.chat_completions", "tinfoil.convert_file", "tinfoil.webfetch", "tinfoil.websearch"}; !slices.Equal(got, want) {
-		t.Errorf("a fetch agent's job reaches %v, want %v", got, want)
+	if got, want := r.last(jobwire.ModeAgent), []string{"tinfoil.chat_completions", "tinfoil.convert_file", "tinfoil.websearch"}; !slices.Equal(got, want) {
+		t.Errorf("a search agent's job reaches %v, want %v", got, want)
 	}
 	if got, want := r.last(jobwire.ModeIndex), []string{"tinfoil.convert_file"}; !slices.Equal(got, want) {
 		t.Errorf("the index step reaches %v, want %v", got, want)
 	}
 
-	if res := setWebAccess(t, c, w, "op_search", "search", 0); !res.OK {
+	if res := setWebAccess(t, c, w, "op_off", "off", 0); !res.OK {
 		t.Fatalf("setWebAccess: %+v", res)
 	}
-	th := waitThread(t, c, w, tid, "idle", func(th *threadRecord) bool { return th.Status == StatusIdle })
-	if res := threadOp(t, c, w, tid, "op_note", th.Revision, "sendNote", map[string]any{"text": "again"}); !res.OK {
-		t.Fatalf("sendNote: %+v", res)
-	}
-	waitThread(t, c, w, tid, "the second turn", func(th *threadRecord) bool {
+	waitThread(t, c, w, tid, "idle", func(th *threadRecord) bool { return th.Status == StatusIdle })
+	tid = startThread(t, c, w, "op_again", "again").ThreadID
+	waitThread(t, c, w, tid, "the second job", func(th *threadRecord) bool {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		return th.Status == StatusIdle && len(r.reaches[jobwire.ModeAgent]) == 2
 	})
-	if got, want := r.last(jobwire.ModeAgent), []string{"tinfoil.chat_completions", "tinfoil.convert_file", "tinfoil.websearch"}; !slices.Equal(got, want) {
-		t.Errorf("a search agent's job reaches %v, want %v", got, want)
+	if got, want := r.last(jobwire.ModeAgent), []string{"tinfoil.chat_completions", "tinfoil.convert_file"}; !slices.Equal(got, want) {
+		t.Errorf("an agent's job with web off reaches %v, want %v", got, want)
 	}
 }
 

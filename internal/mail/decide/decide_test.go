@@ -10,7 +10,7 @@ import (
 
 const worker = "ap.smithcpa@fountbox.com"
 
-func newWorker(rs ...Requester) Worker { return Worker{Address: worker, Requesters: rs} }
+func newWorker(rs ...Owner) Worker { return Worker{Address: worker, Owners: rs} }
 
 func checkJSON(t *testing.T, from string, to, cc []string, hash string, edit func(map[string]any)) json.RawMessage {
 	t.Helper()
@@ -43,9 +43,9 @@ func verdictOf(w Worker, r Received) Decision {
 	return Decide(w, r, "", FirstSigners([]Received{r}))
 }
 
-var dana = Requester{Address: "dana@example.com", DKIMDomain: "example.com", AutoRun: true}
+var dana = Owner{Address: "dana@example.com", DKIMDomain: "example.com"}
 
-func TestARequestersSignedMailToTheWorkerIsARequest(t *testing.T) {
+func TestAnOwnersSignedMailToTheWorkerIsARequest(t *testing.T) {
 	r := received("a", 1, checkJSON(t, "Dana@example.com", []string{worker}, nil, "h1", nil))
 	d := verdictOf(newWorker(dana), r)
 	if d.Verdict != Request || d.SignatureHash != "h1" {
@@ -53,14 +53,14 @@ func TestARequestersSignedMailToTheWorkerIsARequest(t *testing.T) {
 	}
 }
 
-func TestAWorkerWithNoRequestersHoldsEverything(t *testing.T) {
+func TestAWorkerWithNoOwnersDropsEverything(t *testing.T) {
 	r := received("a", 1, checkJSON(t, "dana@example.com", []string{worker}, nil, "h1", nil))
-	if d := verdictOf(newWorker(), r); d.Verdict != Held {
+	if d := verdictOf(newWorker(), r); d.Verdict != Dropped {
 		t.Fatalf("%+v", d)
 	}
 }
 
-func TestCopiesBlindCopiesAndConfirmEachJobDontRun(t *testing.T) {
+func TestCopiesAndBlindCopiesDontRun(t *testing.T) {
 	w := newWorker(dana)
 	cases := []struct {
 		name string
@@ -69,11 +69,11 @@ func TestCopiesBlindCopiesAndConfirmEachJobDontRun(t *testing.T) {
 		want Verdict
 	}{
 		{"cc", w, received("a", 1, checkJSON(t, "dana@example.com", []string{"x@example.com"}, []string{worker}, "h1", nil)), Context},
-		{"bcc", w, received("b", 1, checkJSON(t, "dana@example.com", []string{"x@example.com"}, nil, "h2", nil)), NeedsConfirmation},
-		{"confirm each job", newWorker(Requester{Address: "dana@example.com", DKIMDomain: "example.com"}),
-			received("c", 1, checkJSON(t, "dana@example.com", []string{worker}, nil, "h3", nil)), NeedsConfirmation},
-		{"recorded elsewhere", newWorker(Requester{Address: "dana@example.com", DKIMDomain: "mail.example.net", AutoRun: true}),
-			received("c", 1, checkJSON(t, "dana@example.com", []string{worker}, nil, "h3", nil)), NeedsConfirmation},
+		{"bcc", w, received("b", 1, checkJSON(t, "dana@example.com", []string{"x@example.com"}, nil, "h2", nil)), Dropped},
+		{"no switch per owner", newWorker(Owner{Address: "dana@example.com", DKIMDomain: "example.com"}),
+			received("c", 1, checkJSON(t, "dana@example.com", []string{worker}, nil, "h3", nil)), Request},
+		{"recorded elsewhere", newWorker(Owner{Address: "dana@example.com", DKIMDomain: "mail.example.net"}),
+			received("c", 1, checkJSON(t, "dana@example.com", []string{worker}, nil, "h3", nil)), Dropped},
 	}
 	for _, c := range cases {
 		if d := verdictOf(c.w, c.r); d.Verdict != c.want {
@@ -99,7 +99,7 @@ func TestUnsignedStaleOrUnattestedMailNeedsConfirming(t *testing.T) {
 	unattested := received("c", 1, checkJSON(t, "dana@example.com", []string{worker}, nil, "h3", nil))
 	unattested.BootAttested = false
 	for name, r := range map[string]Received{"unsigned": unsigned, "stale": stale, "ahead": ahead, "undated": undated, "unattested": unattested} {
-		if d := verdictOf(w, r); d.Verdict != NeedsConfirmation {
+		if d := verdictOf(w, r); d.Verdict != Dropped {
 			t.Errorf("%s: %+v", name, d)
 		}
 	}
@@ -129,28 +129,28 @@ func TestAutomaticMailBouncesAndReplaysAreIgnored(t *testing.T) {
 	}
 }
 
-func TestUncheckedMailIsHeld(t *testing.T) {
+func TestUncheckedMailIsDropped(t *testing.T) {
 	w := newWorker(dana)
 	r := received("a", 1, checkJSON(t, "dana@example.com", []string{worker}, nil, "h1", nil))
 	r.SenderCheckError = "timeout"
-	if d := verdictOf(w, r); d.Verdict != Held {
+	if d := verdictOf(w, r); d.Verdict != Dropped {
 		t.Fatalf("%+v", d)
 	}
 	r.SenderCheckError = ""
 	r.Quarantined = true
-	if d := verdictOf(w, r); d.Verdict != Held {
+	if d := verdictOf(w, r); d.Verdict != Dropped {
 		t.Fatalf("%+v", d)
 	}
 	r.Quarantined = false
 	r.SenderCheck = json.RawMessage(`{"date_skew_seconds":"soon"}`)
-	if d := verdictOf(w, r); d.Verdict != Held {
+	if d := verdictOf(w, r); d.Verdict != Dropped {
 		t.Fatalf("malformed: %+v", d)
 	}
 }
 
 func TestAnOldRecordWithNoDomainUsesTheFromDomain(t *testing.T) {
 	r := received("a", 1, checkJSON(t, "dana@example.com", []string{worker}, nil, "h1", nil))
-	if d := verdictOf(newWorker(Requester{Address: "dana@example.com", AutoRun: true}), r); d.Verdict != Request {
+	if d := verdictOf(newWorker(Owner{Address: "dana@example.com"}), r); d.Verdict != Request {
 		t.Fatalf("%+v", d)
 	}
 }
@@ -171,27 +171,27 @@ func signedByGapps(t *testing.T, id, hash string, to []string, edit func(sig map
 }
 
 func TestARecordedNonAlignedSignerRuns(t *testing.T) {
-	recorded := newWorker(Requester{Address: "dana@example.com", DKIMDomain: gapps, AutoRun: true})
+	recorded := newWorker(Owner{Address: "dana@example.com", DKIMDomain: gapps})
 	if d := verdictOf(recorded, signedByGapps(t, "a", "h1", []string{worker}, nil)); d.Verdict != Request || d.SignatureHash != "h1" {
 		t.Fatalf("recorded: %+v", d)
 	}
-	if d := verdictOf(recorded, signedByGapps(t, "b", "h2", []string{"x@example.com"}, nil)); d.Verdict != NeedsConfirmation {
+	if d := verdictOf(recorded, signedByGapps(t, "b", "h2", []string{"x@example.com"}, nil)); d.Verdict != Dropped {
 		t.Fatalf("bcc: %+v", d)
 	}
 	notCovered := signedByGapps(t, "c", "h3", []string{worker}, func(s map[string]any) { s["covers"] = false })
-	if d := verdictOf(recorded, notCovered); d.Verdict != NeedsConfirmation {
+	if d := verdictOf(recorded, notCovered); d.Verdict != Dropped {
 		t.Fatalf("to not signed: %+v", d)
 	}
 
 	unrecorded := verdictOf(newWorker(dana), signedByGapps(t, "d", "h4", []string{worker}, nil))
-	if unrecorded.Verdict != NeedsConfirmation || unrecorded.Reason != "signed by "+gapps+", not example.com" {
+	if unrecorded.Verdict != Dropped || unrecorded.Reason != "signed by "+gapps+", not example.com" {
 		t.Fatalf("unrecorded: %+v", unrecorded)
 	}
 }
 
 func TestATaggedWorkerAddressCounts(t *testing.T) {
 	r := received("a", 1, checkJSON(t, "dana@example.com", []string{"AP+q3@smithcpa.fountbox.com"}, nil, "h1", nil))
-	w := Worker{Address: "ap@smithcpa.fountbox.com", Requesters: []Requester{dana}}
+	w := Worker{Address: "ap@smithcpa.fountbox.com", Owners: []Owner{dana}}
 	if d := verdictOf(w, r); d.Verdict != Request {
 		t.Fatalf("%+v", d)
 	}
@@ -210,7 +210,7 @@ func TestOnlyAStrongCoveringSignatureCounts(t *testing.T) {
 		r := received("a", 1, checkJSON(t, "dana@example.com", []string{worker}, nil, "h1", func(c map[string]any) {
 			edit(c["dkim"].([]any)[0].(map[string]any))
 		}))
-		if d := verdictOf(w, r); d.Verdict != NeedsConfirmation {
+		if d := verdictOf(w, r); d.Verdict != Dropped {
 			t.Errorf("%s: %+v", name, d)
 		}
 	}

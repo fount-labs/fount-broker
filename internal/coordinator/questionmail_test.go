@@ -2,9 +2,13 @@ package coordinator
 
 import (
 	"bytes"
+	"encoding/json"
+	"io"
+	"mime/quotedprintable"
 	"net/mail"
 	"strings"
 	"testing"
+	"time"
 )
 
 // questionsTo is the Message-IDs of the question emails delivered to address.
@@ -138,43 +142,40 @@ func TestAQuestionIsEmailedToTheRequester(t *testing.T) {
 	}
 }
 
-// A question is emailed only when the requester's reply would answer it.
+// A question is emailed only when its owner's reply would answer it.
 func TestAQuestionIsEmailedOnlyWhenAReplyWouldAnswerIt(t *testing.T) {
 	const dana = "dana@example.com"
 	th := &threadRecord{Participants: []string{dana}}
 	settings := func(change func(s *MailSettings)) *MailSettings {
-		s := &MailSettings{AutoRun: true, Requesters: []Requester{{Address: "Dana@Example.com", DKIMDomain: "example.com", AutoRun: true}}}
+		s := &MailSettings{EdgeOwners: []string{"dana@example.com"}, OwnersSent: true}
 		if change != nil {
 			change(s)
 		}
 		return s
 	}
-	if !answersByMail(th, settings(nil), dana) {
-		t.Fatal("a requester isn't emailed")
-	}
-	if !answersByMail(th, settings(func(s *MailSettings) { s.AutoRun = false }), dana) {
-		t.Fatal("automatic runs off, which gates nothing, stopped the email")
+	if !answersByMail(th, settings(nil), []string{dana}, "Dana@Example.com") {
+		t.Fatal("an owner isn't emailed")
 	}
 	for why, c := range map[string]struct {
-		th *threadRecord
-		s  *MailSettings
-		to string
+		th       *threadRecord
+		s        *MailSettings
+		mailable []string
+		to       string
 	}{
-		"paused":                {th, settings(func(s *MailSettings) { s.Paused = true }), dana},
-		"work started in Fount": {th, settings(nil), ""},
-		"not a requester":       {th, settings(func(s *MailSettings) { s.Requesters = nil }), dana},
-		"each job confirmed":    {th, settings(func(s *MailSettings) { s.Requesters[0].AutoRun = false }), dana},
-		"no signing domain":     {th, settings(func(s *MailSettings) { s.Requesters[0].DKIMDomain = "" }), dana},
-		"not on the thread":     {&threadRecord{}, settings(nil), dana},
+		"paused":                {th, settings(func(s *MailSettings) { s.Paused = true }), []string{dana}, dana},
+		"work started in Fount": {th, settings(nil), []string{dana}, ""},
+		"not on the thread":     {&threadRecord{}, settings(nil), []string{dana}, dana},
+		"not mailable":          {th, settings(nil), nil, dana},
 	} {
-		if answersByMail(c.th, c.s, c.to) {
+		if answersByMail(c.th, c.s, c.mailable, c.to) {
 			t.Errorf("%s: emailed", why)
 		}
 	}
 }
 
-// A paused worker's question waits in Fount, and stays there once resumed.
-func TestAPausedWorkersQuestionWaitsInFount(t *testing.T) {
+// A paused worker's question can't be emailed, so it closes: no one else
+// answers it, and resuming doesn't send it.
+func TestAPausedWorkersQuestionCloses(t *testing.T) {
 	r := newTeamMailRig(t, modeFull)
 	r.runner.events = eventsWith(goodSummary)
 	started, gate := make(chan struct{}, 1), make(chan struct{})
@@ -190,8 +191,7 @@ func TestAPausedWorkersQuestionWaitsInFount(t *testing.T) {
 	}
 	close(gate)
 	waitJob(t, r.c, mailJobID(id))
-	th := r.waitStatus(r.w.ID, onlyThread(t, r.threads(r.w.ID)).ID, StatusWaiting)
-	r.pass()
+	th := r.waitStatus(r.w.ID, onlyThread(t, r.threads(r.w.ID)).ID, StatusIdle)
 	if res := r.workerOp(r.w.ID, "op_resume", "setPaused", switchArgs{On: false, BaseRevision: r.settings(r.w.ID).PausedRev}); !res.OK {
 		t.Fatalf("resume: %+v", res)
 	}
@@ -199,11 +199,45 @@ func TestAPausedWorkersQuestionWaitsInFount(t *testing.T) {
 	if got := r.send.questionsTo("dana@example.com"); len(got) != 0 {
 		t.Fatalf("a paused worker's question was emailed: %v", got)
 	}
-	if got := r.send.sentTo("dana@example.com", "A question is waiting"); len(got) != 1 {
-		t.Fatalf("the question notice: %v", got)
-	}
 	th, _ = r.c.thread(anyDevice, r.w.ID, th.ID)
-	if q := questionsOn(th)[0]; q.Emailed != nil || !q.InFount {
+	if q := questionsOn(th)[0]; q.Emailed != nil || q.State != questionClosed {
+		t.Fatalf("the question %+v", q)
+	}
+}
+
+func decodedBody(t *testing.T, m *mail.Message) string {
+	t.Helper()
+	var r io.Reader = m.Body
+	if strings.EqualFold(m.Header.Get("Content-Transfer-Encoding"), "quoted-printable") {
+		r = quotedprintable.NewReader(m.Body)
+	}
+	data, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.ReplaceAll(string(data), "\r\n", "\n")
+}
+
+// A question is answered only by the owner it was emailed to: another owner
+// on the thread replying is a new turn, not its answer.
+func TestOnlyTheOwnerAskedAnswersAQuestion(t *testing.T) {
+	c := &Coordinator{cfg: Config{JobConfig: json.RawMessage(tinfoilJobConfig)}}
+	th := &threadRecord{ID: "thr_1", SessionID: "ses_1", Participants: []string{"dana@example.com", "maria@example.com"}}
+	if _, err := th.push(1, time.Now(), threadEntry{Kind: entryQuestion, State: questionOpen, WaitID: "call_1", Text: "Which month?", AskedOf: "dana@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	spec, err := c.answerByMail(th, "Maria@Example.com", "use March", "job_m", 2, time.Now())
+	if err != nil || spec != nil {
+		t.Fatalf("another owner's reply answered it: %+v %v", spec, err)
+	}
+	if q := questionsOn(th)[0]; q.State != questionOpen || q.Answer != nil {
+		t.Fatalf("the question %+v", q)
+	}
+	spec, err = c.answerByMail(th, "DANA@example.com", "April", "job_d", 3, time.Now())
+	if err != nil || spec == nil || spec.Resume == nil || spec.Resume.WaitID != "call_1" {
+		t.Fatalf("the owner asked didn't answer it: %+v %v", spec, err)
+	}
+	if q := questionsOn(th)[0]; q.State != questionAnswered || q.Answer.Requester != "dana@example.com" {
 		t.Fatalf("the question %+v", q)
 	}
 }

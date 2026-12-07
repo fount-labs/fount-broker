@@ -11,9 +11,9 @@ import (
 // A received email on a thread is one entry, kind "mail": the edge's id for
 // it, who the edge's check says sent it, what was decided, and its folder in
 // the thread, where intake (C) put message.eml, message.md and its
-// attachments. The coordinator parses no email. Mail that may not run by
-// itself waits on its thread, held, for runHeldMail or addRequester
-// (mailops.go).
+// attachments. The coordinator parses no email. Mail from before owners
+// were worked out may say it was held, waiting for someone; none is now
+// (oldmail.go).
 type mailEntry struct {
 	EdgeID     string `json:"edgeId"`
 	ReceivedAt int64  `json:"receivedAt"`
@@ -31,8 +31,9 @@ type mailEntry struct {
 	// Verdict and Reason are message-format.md §6.3's, as decide words them.
 	Verdict string `json:"verdict"`
 	Reason  string `json:"reason,omitempty"`
-	// Held is "held" while it waits for someone, then "run" or "added".
-	// Empty for mail that ran by itself or needs nothing.
+	// Held is "held" while it waits for someone, then "run" or "added", or
+	// "dropped" once held mail was dropped with owners (oldmail.go). Empty
+	// for mail that ran by itself or needs nothing.
 	Held string `json:"held,omitempty"`
 	// Folder is the email's folder in the thread, "<nn> <date> <who>"
 	// (names.go), named once when it is placed. While the email is held it
@@ -43,11 +44,6 @@ type mailEntry struct {
 	// folder has only message.eml.
 	Instruction string `json:"instruction,omitempty"`
 	Unread      bool   `json:"unread,omitempty"`
-	// Own says Instruction is the sender's own words: intake split them
-	// from any forward, quoted reply or attached email and was certain of
-	// the split (message-format.md §3.3, instructionSource "owner"). A
-	// member's own words name pages a job may fetch (webaccess.go).
-	Own bool `json:"own,omitempty"`
 	// Intake is "pending" from when it was run until its job is queued, then
 	// "queued" (mailintake.go). JobID is that job's.
 	Intake string `json:"intake,omitempty"`
@@ -76,8 +72,8 @@ func (m *mailEntry) references() []string {
 
 const (
 	heldWaiting = "held"
-	heldRun     = "run"
 	heldAdded   = "added"
+	heldDropped = "dropped"
 
 	intakePending = "pending"
 	intakeQueued  = "queued"
@@ -225,7 +221,7 @@ func mailIn(head entryHead, th *threadRecord, e threadEntry) mailInView {
 	v := mailInView{
 		entryHead: head, From: namedAddress{Name: m.SenderName, Address: m.Sender},
 		Held: m.Held == heldWaiting, HeldState: m.Held,
-		Files: mailFolderPath(th, m.Folder, m.Held == heldWaiting || m.Held == heldAdded),
+		Files: mailFolderPath(th, m.Folder),
 	}
 	switch {
 	case m.CheckError:

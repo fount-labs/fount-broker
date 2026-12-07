@@ -13,7 +13,8 @@ import (
 // Account notices (decision 10): past due, lapsed, the hold ending, bouncing
 // and resumed, for the mail plumbing lane's OwnerNotices. Every worker of an
 // account asks for the same Key, so one worker sends it: the account's first
-// worker, by id, whose reply settings name an owner. Its send record's id is
+// worker, by id, with a mailbox and the account's verified email among its
+// owners (owners.go), which is whom it goes to. Its send record's id is
 // derived from the Key, so a retry is the same record.
 
 var accountNoticeText = map[string][2]string{
@@ -104,8 +105,8 @@ func (c *Coordinator) notifyAdmins(ctx context.Context, key, kind, account, work
 	return reached, err
 }
 
-// noticeAdmins are the addresses of team's admins who joined, beside its
-// owner: none when team isn't a team or has one member, so a solo account's
+// noticeAdmins are the verified emails of team's admins who joined, beside
+// its owner: none when team isn't a team or has one member, so a solo account's
 // notices go to its owner alone.
 func (c *Coordinator) noticeAdmins(team string) []string {
 	c.mu.Lock()
@@ -125,8 +126,8 @@ func (c *Coordinator) noticeAdmins(team string) []string {
 			continue
 		}
 		joined++
-		if m.Role == RoleAdmin && m.Email != "" {
-			out = append(out, m.Email)
+		if a := c.verifiedEmail(m.Account); m.Role == RoleAdmin && a != "" {
+			out = append(out, a)
 		}
 	}
 	if joined < 2 {
@@ -158,14 +159,15 @@ func (c *Coordinator) notify(ctx context.Context, key, kind, account, workerID s
 func (c *Coordinator) sendAccountNotice(key, kind, workerID string, until time.Time, to string) (string, error) {
 	words := accountNoticeText[kind]
 	sent := ""
+	owner := c.accountOwnerOn(workerID)
 	err := c.change(workerID, anyDevice, func(t *Tree) error {
 		rs, err := loadReplySettings(t)
-		if err != nil || rs.Owner == "" {
+		if err != nil || owner == "" {
 			return err
 		}
 		if to == "" {
-			to = rs.Owner
-		} else if strings.EqualFold(to, rs.Owner) {
+			to = owner
+		} else if strings.EqualFold(to, owner) {
 			return nil
 		}
 		id := c.sendID(workerID, sendKindNotice, "account", key)
@@ -214,13 +216,12 @@ func (c *Coordinator) noticeLead(account string) (string, error) {
 	c.mu.Unlock()
 	slices.Sort(ids)
 	for _, id := range ids {
-		var owner string
+		owner := ""
 		err := c.view(id, anyDevice, func(t *Tree) error {
-			rs, err := loadReplySettings(t)
-			if err == nil && rs.Owner != "" && t.Has(mailboxPath) {
-				owner = rs.Owner
+			if t.Has(mailboxPath) {
+				owner = c.accountOwnerOn(id)
 			}
-			return err
+			return nil
 		})
 		if errors.Is(err, ErrNoWorker) {
 			continue
@@ -233,4 +234,20 @@ func (c *Coordinator) noticeLead(account string) (string, error) {
 		}
 	}
 	return "", nil
+}
+
+// accountOwnerOn is the verified email of workerID's account when it is one
+// of the worker's owners, or empty: the address its account notices go to.
+func (c *Coordinator) accountOwnerOn(workerID string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	w, ok := c.state.Workers[workerID]
+	if !ok {
+		return ""
+	}
+	a := c.verifiedEmail(w.Account)
+	if a == "" || !isOwner(c.ownersLocked(workerID, ""), a) {
+		return ""
+	}
+	return a
 }

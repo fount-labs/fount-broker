@@ -1,7 +1,6 @@
 package coordinator
 
 import (
-	"cmp"
 	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/hkdf"
@@ -11,9 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
-	"time"
 
 	"github.com/fount-labs/fount-broker/internal/mail"
 )
@@ -22,7 +19,7 @@ import (
 // beside its threads:
 //
 //	record/mail/mailbox.json   the address and its keys
-//	record/mail/settings.json  requesters, automatic runs
+//	record/mail/settings.json  the owners the edge took, the pause
 //	record/mail/ledger.json    what was acted on (mailledger.go)
 //	record/mail/pending.json   what the coordinator still owes a message once acted on (mailintake.go)
 //	record/mail/handles.json   each reply-token handle's thread
@@ -38,8 +35,6 @@ const (
 	mailLedgerPath   = prefixMailRecord + "ledger.json"
 	mailPendingPath  = prefixMailRecord + "pending.json"
 	mailHandlesPath  = prefixMailRecord + "handles.json"
-	// heldMailDir holds held mail's folders, by thread (mailFolderPath).
-	heldMailDir = prefixMailRecord + "held/"
 )
 
 // ErrNoMailbox is a worker with no address yet.
@@ -149,113 +144,30 @@ func domainOf(address string) string {
 	return ""
 }
 
-// Requester is someone whose email can start a job (verdict.rs, worker.rs).
-type Requester struct {
-	Address string `json:"address"`
-	// DKIMDomain is the d= their mail must be signed by for decide to run
-	// it: their address's domain when typed in, or the signer of held mail
-	// confirmed as theirs. Empty on old records, which decide reads as the
-	// From domain.
-	DKIMDomain string `json:"dkimDomain,omitempty"`
-	AutoRun    bool   `json:"autoRun"`
-	// PairedBy is "added" (typed in, or added from held mail). Old records
-	// may say "reply" (they answered the edge's connect email) or
-	// "confirmed" (someone said in the app an email was theirs).
-	PairedBy string    `json:"pairedBy"`
-	AddedAt  time.Time `json:"addedAt"`
-	// SignerAt is when a DKIMDomain other than their address's domain was
-	// recorded, which decides between workers recording different ones
-	// (licenseSigners).
-	SignerAt time.Time `json:"signerAt,omitzero"`
-	// Reason is why their jobs need confirming, when they do.
-	Reason string `json:"reason,omitempty"`
-}
-
-// MailSettings is what decides a worker's mail. Each part names its own
-// revision, which an operation changing it gives as its base (decision 5), so
-// turning automatic runs on doesn't refuse an addRequester made at the same
-// time.
+// MailSettings is what decides a worker's mail besides its owners
+// (owners.go), who are worked out, not kept. Pause names its own revision,
+// which setPaused gives as its base (decision 5).
 type MailSettings struct {
-	Requesters    []Requester `json:"requesters"`
-	RequestersRev uint64      `json:"requestersRevision"`
-	// AutoRun was the worker's switch for running requesters' mail. It is
-	// kept for old Desktops, which set and show it, and gates nothing: a
-	// requester's mail always runs (permissions.md decision 11).
-	AutoRun    bool   `json:"autoRun"`
-	AutoRunRev uint64 `json:"autoRunRevision"`
-	// RoutingUnsent is set when the requester list changed since the edge
-	// last took it. Since the security review (2026-11-19, H1) the edge
-	// takes an enrolled worker's list only from its coordinator (POST
-	// /coordinator/routing), so the mail loop sends it (mailpush.go).
-	// RoutingVersion is the version the edge last took the list at (the
-	// creating device's, then the coordinator's), or the last it refused as
-	// stale: the next write goes above it.
-	RoutingUnsent  bool   `json:"routingUnsent"`
-	RoutingVersion uint64 `json:"routingVersion,omitempty"`
-	// NoticeOwners are the team members, not requesters, whom the edge
-	// last took on the worker's owner list, so it may mail them notices
-	// (reviewers.go). They can't start work by email.
-	NoticeOwners []string `json:"noticeOwners,omitempty"`
-	// Paused is the worker's own pause (setPaused): mail is held, not run.
-	// PauseUnsent says the edge hasn't taken it yet; until it has, the
-	// coordinator holds mail itself. The edge's pause, as its listing
-	// says, is taken in when nothing is unsent.
+	// EdgeOwners are the owners the edge last took on the worker's owner
+	// list, and RoutingVersion the version it took them at (or the last it
+	// refused as stale: the next write goes above it). Since the security
+	// review (2026-11-19, H1) the edge takes an enrolled worker's list only
+	// from its coordinator (POST /coordinator/routing), so the mail loop
+	// sends it (mailpush.go). OwnersSent says the edge has taken a list of
+	// owners at all: settings from before owners were worked out had
+	// requesters on the edge's list instead, which the first send replaces.
+	EdgeOwners     []string `json:"edgeOwners,omitempty"`
+	OwnersSent     bool     `json:"ownersSent,omitempty"`
+	RoutingVersion uint64   `json:"routingVersion,omitempty"`
+	// Paused is the worker's own pause (setPaused): its mail doesn't run.
+	// PauseUnsent says the edge hasn't taken it yet. The edge's pause, as
+	// its listing says, is taken in when nothing is unsent.
 	Paused      bool   `json:"paused"`
 	PausedRev   uint64 `json:"pausedRevision"`
 	PauseUnsent bool   `json:"pauseUnsent,omitempty"`
-}
-
-const maxRequesters = 256
-
-func (s *MailSettings) requester(address string) *Requester {
-	for i := range s.Requesters {
-		if strings.EqualFold(s.Requesters[i].Address, address) {
-			return &s.Requesters[i]
-		}
-	}
-	return nil
-}
-
-// mailable says the edge's owner list has address, as a requester or a
-// notice owner: the edge mails no one else.
-func (s *MailSettings) mailable(address string) bool {
-	return s.requester(address) != nil || slices.ContainsFunc(s.NoticeOwners, func(a string) bool { return strings.EqualFold(a, address) })
-}
-
-// addRequester adds r and moves the list's revision on.
-func (s *MailSettings) addRequester(r Requester) {
-	s.Requesters = append(s.Requesters, r)
-	s.RequestersRev++
-	s.RoutingUnsent = true
-}
-
-// removeRequester drops address and moves the list's revision on, so the
-// edge is sent the list without them and stops mailing them. Their next
-// mail is a stranger's. It says whether they were a requester.
-func (s *MailSettings) removeRequester(address string) bool {
-	i := slices.IndexFunc(s.Requesters, func(r Requester) bool { return strings.EqualFold(r.Address, address) })
-	if i < 0 {
-		return false
-	}
-	s.Requesters = slices.Delete(s.Requesters, i, i+1)
-	s.RequestersRev++
-	s.RoutingUnsent = true
-	return true
-}
-
-// typedRequester is a requester someone typed in: nothing is emailed to them,
-// and their own mail, signed by their address's domain, is the proof.
-func typedRequester(address string, now time.Time) Requester {
-	return Requester{Address: address, DKIMDomain: domainOf(address), AutoRun: true, PairedBy: "added", AddedAt: now}
-}
-
-// signer is the d= the edge must see on r's mail to prove them, when it
-// isn't their address's domain, or empty.
-func (r Requester) signer() string {
-	if r.DKIMDomain == "" || strings.EqualFold(r.DKIMDomain, domainOf(r.Address)) {
-		return ""
-	}
-	return strings.ToLower(r.DKIMDomain)
+	// OwnersOnly says what the tree kept from before owners were worked out
+	// is dropped (oldmail.go).
+	OwnersOnly bool `json:"ownersOnly,omitempty"`
 }
 
 func readJSON[T any](t *Tree, path string, v *T) (bool, error) {
@@ -312,16 +224,12 @@ func loadMailSettings(t *Tree) (*MailSettings, error) {
 	if _, err := readJSON(t, mailSettingsPath, s); err != nil {
 		return nil, err
 	}
-	if s.Requesters == nil {
-		s.Requesters = []Requester{}
-	}
 	return s, nil
 }
 
 // SetMailbox gives a worker its address and keys, and starts its mail loop.
-// requesters, if any, are its first requesters. It is the dev and test API's;
-// clients use SetUpMail.
-func (c *Coordinator) SetMailbox(workerID string, mb Mailbox, requesters []Requester) error {
+// It is the dev and test API's; clients use SetUpMail.
+func (c *Coordinator) SetMailbox(workerID string, mb Mailbox) error {
 	if err := mb.check(); err != nil {
 		return err
 	}
@@ -330,30 +238,8 @@ func (c *Coordinator) SetMailbox(workerID string, mb Mailbox, requesters []Reque
 		return err
 	}
 	keys, _ := c.mailKeys(&mb)
-	for i := range requesters {
-		a, err := mailAddress(requesters[i].Address)
-		if err != nil {
-			return err
-		}
-		requesters[i].Address = a
-	}
 	err := c.change(workerID, anyDevice, func(t *Tree) error {
-		if err := writeJSON(t, mailboxPath, mb); err != nil {
-			return err
-		}
-		s, err := loadMailSettings(t)
-		if err != nil {
-			return err
-		}
-		now := time.Now().UTC()
-		for _, r := range requesters {
-			if s.requester(r.Address) == nil {
-				r.AddedAt = now
-				r.PairedBy = cmp.Or(r.PairedBy, "added")
-				s.addRequester(r)
-			}
-		}
-		return writeJSON(t, mailSettingsPath, s)
+		return writeJSON(t, mailboxPath, mb)
 	})
 	if err != nil {
 		return err
@@ -409,14 +295,23 @@ func (c *Coordinator) mailboxHolder(workerID, mailboxID string) string {
 }
 
 // MailView is a worker's mail settings as a client reads them: no keys.
+// Owners are who may email it and whom it emails, as they stand now.
 type MailView struct {
-	Address string `json:"address"`
+	Address string   `json:"address"`
+	Owners  []string `json:"owners"`
 	MailSettings
 	Renewal *Renewed `json:"renewal,omitempty"`
 	// Web and WebRevision are the worker's web setting (webaccess.go) and
 	// setWebAccess's base.
 	Web         string `json:"web"`
 	WebRevision uint64 `json:"webRevision"`
+	// Model and ModelRevision are the worker's model (agentmodel.go), ""
+	// for DefaultModel, and setModel's base. Models are those setModel
+	// takes; DefaultModel is the coordinator's, "" with none.
+	Model         string   `json:"model"`
+	ModelRevision uint64   `json:"modelRevision"`
+	Models        []string `json:"models"`
+	DefaultModel  string   `json:"defaultModel,omitempty"`
 }
 
 func (c *Coordinator) mailView(device, workerID string) (MailView, error) {
@@ -434,7 +329,17 @@ func (c *Coordinator) mailView(device, workerID string) (MailView, error) {
 		if err != nil {
 			return err
 		}
-		v = MailView{Address: mb.Address, MailSettings: *s, Web: ws.Mode, WebRevision: ws.Revision}
+		ms, err := loadModelSettings(t)
+		if err != nil {
+			return err
+		}
+		v = MailView{
+			Address: mb.Address, Owners: c.ownersOf(workerID, mb.Address), MailSettings: *s, Web: ws.Mode, WebRevision: ws.Revision,
+			Model: ms.Model, ModelRevision: ms.Revision, Models: agentModelIDs(), DefaultModel: c.defaultModel(),
+		}
+		if v.Owners == nil {
+			v.Owners = []string{}
+		}
 		var r Renewed
 		if ok, err := readJSON(t, renewedPath, &r); err != nil {
 			return err
@@ -447,9 +352,10 @@ func (c *Coordinator) mailView(device, workerID string) (MailView, error) {
 }
 
 // putMailboxBody is the dev and test API's PUT /v0/workers/{id}/mail.
+// Requesters are from before owners were worked out, and ignored.
 type putMailboxBody struct {
-	Mailbox    Mailbox     `json:"mailbox"`
-	Requesters []Requester `json:"requesters,omitempty"`
+	Mailbox    Mailbox           `json:"mailbox"`
+	Requesters []json.RawMessage `json:"requesters,omitempty"`
 }
 
 const maxMailboxBody = 64 << 10
@@ -465,7 +371,7 @@ func (a *api) putMailbox(rw http.ResponseWriter, r *http.Request) {
 		fail(rw, http.StatusBadRequest, err)
 		return
 	}
-	if err := a.c.SetMailbox(w.ID, body.Mailbox, body.Requesters); err != nil {
+	if err := a.c.SetMailbox(w.ID, body.Mailbox); err != nil {
 		fail(rw, statusOf(err), err)
 		return
 	}

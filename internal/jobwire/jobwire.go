@@ -5,7 +5,7 @@
 //
 // Coordinator to supervisor:
 //
-//	{"kind":"job","mode":"…","account":"…","credentials":{"license":"…"},"web":{"mode":"fetch","urls":[…]}}  body: fount-runner's job file
+//	{"kind":"job","mode":"…","account":"…","credentials":{"license":"…"},"web":{"mode":"search"}}  body: fount-runner's job file
 //	{"kind":"workspace"}  body: the next piece of the workspace as a filetree stream; an empty body ends it
 //	{"kind":"index"}      the kept index, the same way
 //

@@ -12,7 +12,7 @@ import (
 
 // teamInviteVectors is testdata/team-invite-vectors.json, for Desktop's Rust
 // port of the formats this lane added: an invite's commit and code, a list
-// with a team name and an open invite, and a signed draft approval. An
+// with a team name and an open invite. An
 // invite record, which lists the member's passkey, is in
 // team-passkey-join-vectors.json. Ed25519 is deterministic, so every value is.
 type teamInviteVectors struct {
@@ -36,9 +36,6 @@ type teamInviteVectors struct {
 	InviteMessage string `json:"invite_commit_message"`
 	ListClaims    string `json:"list_claims"`
 	List          string `json:"list"`
-	// The approval is signed by the admin's device.
-	ApprovalClaims string `json:"approval_claims"`
-	Approval       string `json:"approval"`
 }
 
 const teamInviteVectorsPath = "testdata/team-invite-vectors.json"
@@ -52,7 +49,7 @@ func makeTeamInviteVectors(t *testing.T) teamInviteVectors {
 		t.Fatal(err)
 	}
 	v := teamInviteVectors{
-		Comment:  "Invite and draft-approval vectors (internal/coordinator/teaminvite.go, approvalsig.go). Bytes are hex unless named base64url. Test keys only. Rewrite: TEAM_INVITE_VECTORS_WRITE=1 go test -run TestTeamInviteVectors ./internal/coordinator",
+		Comment:  "Invite vectors (internal/coordinator/teaminvite.go). Bytes are hex unless named base64url. Test keys only. Rewrite: TEAM_INVITE_VECTORS_WRITE=1 go test -run TestTeamInviteVectors ./internal/coordinator",
 		Audience: "https://coordinator.example", Team: "acct_vectors",
 		AdminSeed: hex.EncodeToString(seq(0x01)), AdminDevice: deviceID(admin.Public().(ed25519.PublicKey)),
 		NewSeed: hex.EncodeToString(seq(0x61)), NewX25519: hex.EncodeToString(newEnc.Bytes()),
@@ -81,12 +78,6 @@ func makeTeamInviteVectors(t *testing.T) teamInviteVectors {
 		t.Fatal(err)
 	}
 	v.ListClaims = claimsOf(v.List)
-	if v.Approval, err = SignApproval(admin, ApprovalClaims{Aud: v.Audience, Worker: "w_0123456789abcdef01234567", Thread: "thr_0123456789abcdef01234567",
-		Draft: "e_0123456789abcdef", DraftRev: 2, To: []string{"dana@client.example", "lee@client.example"}, Subject: "Re: Q3 close",
-		Text: sha256Hex([]byte("Hi Dana,\n\nThe Q3 close is attached.\n")), Files: []ApprovedFile{{Path: "out/q3.xlsx", SHA256: sha256Hex([]byte("q3"))}}, Iat: 1798761600}); err != nil {
-		t.Fatal(err)
-	}
-	v.ApprovalClaims = claimsOf(v.Approval)
 	return v
 }
 
@@ -118,15 +109,5 @@ func TestTeamInviteVectors(t *testing.T) {
 	}
 	if len(pub) != 32 {
 		t.Fatal("the new device's key")
-	}
-	want := approvedAs{worker: "w_0123456789abcdef01234567", thread: "thr_0123456789abcdef01234567", draft: "e_0123456789abcdef", draftRev: 2,
-		to: []string{"Lee@client.example", "dana@client.example"}, subject: "Re: Q3 close", text: sha256Hex([]byte("Hi Dana,\n\nThe Q3 close is attached.\n")),
-		files: []ApprovedFile{{Path: "out/q3.xlsx", SHA256: sha256Hex([]byte("q3"))}}}
-	if err := verifyApproval(v.Approval, adminPub, v.AdminDevice, v.Audience, want, time.Unix(1798761600, 0)); err != nil {
-		t.Fatalf("the vector approval: %v", err)
-	}
-	want.text = sha256Hex([]byte("edited"))
-	if err := verifyApproval(v.Approval, adminPub, v.AdminDevice, v.Audience, want, time.Unix(1798761600, 0)); err == nil {
-		t.Fatal("an approval verified for other text")
 	}
 }

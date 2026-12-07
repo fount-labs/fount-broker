@@ -182,13 +182,6 @@ func (s IntakeSpec) check(edgeID string) error {
 	return nil
 }
 
-// ownWords says Instruction is the sender's own text, which intake split
-// with certainty from anything forwarded or quoted (fount-mail's
-// Note::owner_text).
-func (s IntakeSpec) ownWords() bool {
-	return s.InstructionSource == "owner" && s.Note == "certain"
-}
-
 // plainText is valid UTF-8 with no control characters.
 func plainText(s string) bool {
 	return utf8.ValidString(s) && !strings.ContainsFunc(s, unicode.IsControl)

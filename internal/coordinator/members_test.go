@@ -462,17 +462,18 @@ func TestEveryOperationChecksTheRole(t *testing.T) {
 		{"GET", base + "/threads", "", 200, 200},
 		{"GET", "/v1/jobs/" + j.ID, "", 200, 200},
 		{"GET", "/v1/teams/acme/log", "", 200, 200},
-		{"POST", base + "/ops", op("startThread"), 200, 200},
+		{"POST", base + "/ops", op("startThread"), 403, 403},
 		{"PUT", base + "/root/instructions.md", "x", 403, 204},
-		{"POST", base + "/jobs", `{"threadId":"t2","sessionId":"s2","instruction":"hi","config":{}}`, 403, 202},
-		{"POST", base + "/ops", `{"opId":"op_auto","kind":"setAutoRun","args":{"on":true,"baseRevision":0}}`, 403, 200},
+		{"POST", base + "/jobs", `{"threadId":"t2","sessionId":"s2","instruction":"hi","config":{}}`, 404, 404},
+		{"POST", base + "/ops", `{"opId":"op_auto","kind":"setAutoRun","args":{"on":true,"baseRevision":0}}`, 403, 403},
 		{"POST", base + "/ops", `{"opId":"op_pause","kind":"setPaused","args":{"on":true,"baseRevision":0}}`, 403, 200},
-		{"POST", base + "/ops", `{"opId":"op_req","kind":"addRequester","args":{"address":"lee@client.example","baseRevision":0}}`, 403, 200},
-		{"POST", base + "/threads/thr_0123456789abcdef01234567/ops", `{"opId":"op_x","threadId":"thr_0123456789abcdef01234567","baseRevision":0,"kind":"runHeldMail","args":{"mailId":"m_1"}}`, 200, 200},
+		{"POST", base + "/ops", `{"opId":"op_req","kind":"addRequester","args":{"address":"lee@client.example","baseRevision":0}}`, 403, 403},
+		{"POST", base + "/threads/thr_0123456789abcdef01234567/ops", `{"opId":"op_x","threadId":"thr_0123456789abcdef01234567","baseRevision":0,"kind":"runHeldMail","args":{"mailId":"m_1"}}`, 403, 403},
 		{"POST", base + "/ops", op("noSuchKind"), 403, 403},
 		{"POST", base + "/threads/thr_0123456789abcdef01234567/ops", `{"opId":"op_x","threadId":"thr_0123456789abcdef01234567","baseRevision":0,"kind":"setThreadReplyMode","args":{}}`, 403, 403},
-		{"POST", base + "/threads/thr_0123456789abcdef01234567/ops", `{"opId":"op_x","threadId":"thr_0123456789abcdef01234567","baseRevision":0,"kind":"approveDraft","args":{}}`, 400, 400},
+		{"POST", base + "/threads/thr_0123456789abcdef01234567/ops", `{"opId":"op_x","threadId":"thr_0123456789abcdef01234567","baseRevision":0,"kind":"approveDraft","args":{}}`, 403, 403},
 		{"POST", base + "/ops", `{"opId":"op_mode","kind":"setReplyMode","args":{"mode":"notify","baseRevision":0}}`, 403, 200},
+		{"POST", base + "/ops", `{"opId":"op_model","kind":"setModel","args":{"model":"glm-5-3","baseRevision":0}}`, 403, 200},
 		// The worker not assigned to the reviewer: as if there were none.
 		{"GET", "/v1/workers/" + f.w2.ID, "", 404, 200},
 		{"GET", "/v1/workers/" + f.w2.ID + "/threads", "", 404, 200},
@@ -519,14 +520,15 @@ func TestEveryOperationHasARole(t *testing.T) {
 	for k := range mailWorkerOps {
 		kinds = append(kinds, k)
 	}
-	for k := range unsupportedThreadOps {
-		kinds = append(kinds, k)
-	}
-	for k := range unsupportedWorkerOps {
-		kinds = append(kinds, k)
-	}
-	if !slices.Contains(kinds, "sendNote") || !slices.Contains(kinds, "startThread") || !slices.Contains(kinds, "runHeldMail") || !slices.Contains(kinds, "answerQuestion") || !slices.Contains(kinds, "approveDraft") {
+	if !slices.Contains(kinds, "markRead") || !slices.Contains(kinds, "setPaused") || !slices.Contains(kinds, "setReplyMode") {
 		t.Fatalf("the walk found %v", kinds)
+	}
+	// Work is asked for by email alone: none of the old work operations
+	// has a role, so each is refused.
+	for _, k := range []string{"startThread", "sendNote", "cancelJob", "approveDraft", "discardDraft", "sendAgain", "draftReply", "answerQuestion", "dismissQuestion", "forwardQuestion", "claimDraft", "releaseClaim", "POST /workers/{id}/jobs", "PUT /workers/{id}/uploads/{name}"} {
+		if _, ok := opRole(k); ok {
+			t.Errorf("%s has a role", k)
+		}
 	}
 	for _, k := range kinds {
 		if r, ok := opRole(k); !ok || (r != RoleAdmin && r != RoleReviewer) {

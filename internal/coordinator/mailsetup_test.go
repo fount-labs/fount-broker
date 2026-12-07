@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -32,9 +33,10 @@ const mailSetupVectorsPath = "testdata/mail-setup.json"
 func vectorSetup() MailSetup {
 	return MailSetup{
 		Mailbox: Mailbox{Address: "ap.smith@fountbox.com", MailboxID: hex.EncodeToString(seq(0x81)), SigningKey: seq(0x01), DecryptionKey: seq(0x21)},
-		Requesters: []SetupRequester{
-			{Address: "dana@example.com", DKIMDomain: "example.com", AutoRun: true},
-			{Address: "lee@client.example", AutoRun: false},
+		// As an old Desktop sends them; they are ignored.
+		Requesters: []json.RawMessage{
+			json.RawMessage(`{"address":"dana@example.com","dkimDomain":"example.com","autoRun":true}`),
+			json.RawMessage(`{"address":"lee@client.example","autoRun":false}`),
 		},
 		Instructions:   "Answer client questions.\nBe brief.",
 		Worker:         json.RawMessage(`{"address":"ap.smith@fountbox.com","name":"ap.smith","schema":2}`),
@@ -104,6 +106,7 @@ func TestMailSetupVectors(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := vectorSetup()
+	want.Reply.Owner = ""
 	if s.Mailbox.Address != want.Mailbox.Address || len(s.Requesters) != 2 || s.Reply != want.Reply || s.RoutingVersion != 2 || !s.AutoRun || s.Instructions != want.Instructions {
 		t.Fatalf("opened %+v", s)
 	}
@@ -133,13 +136,9 @@ func TestASealedSetupRoundTripsAndIsChecked(t *testing.T) {
 	for name, change := range map[string]func(*MailSetup){
 		"an unknown mode":                    func(s *MailSetup) { s.Reply.Mode = "off" },
 		"full_owner, gone":                   func(s *MailSetup) { s.Reply.Mode = "full_owner" },
-		"an owner who isn't a requester":     func(s *MailSetup) { s.Reply.Owner = "zoe@example.com" },
-		"a worker's address as requester":    func(s *MailSetup) { s.Requesters[1].Address = "ar.smith@fountbox.com" },
-		"a requester twice":                  func(s *MailSetup) { s.Requesters[1].Address = "Dana@Example.com" },
 		"a short signing key":                func(s *MailSetup) { s.Mailbox.SigningKey = s.Mailbox.SigningKey[:16] },
 		"another worker's worker.json":       func(s *MailSetup) { s.Worker = json.RawMessage(`{"address":"ar.smith@fountbox.com"}`) },
 		"a worker.json that isn't an object": func(s *MailSetup) { s.Worker = json.RawMessage(`[1]`) },
-		"a DKIM domain with a space":         func(s *MailSetup) { s.Requesters[0].DKIMDomain = "exa mple.com" },
 		"long instructions":                  func(s *MailSetup) { s.Instructions = strings.Repeat("x", maxSetupInstruction+1) },
 	} {
 		s := vectorSetup()
@@ -198,9 +197,9 @@ func TestOnlyAnAdminSetsUpAWorkersMail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(v.Requesters) != 2 || !v.Requesters[0].AutoRun || !v.Requesters[1].AutoRun || v.Requesters[0].PairedBy != "added" || v.Requesters[0].DKIMDomain != "example.com" || v.Requesters[1].DKIMDomain != "client.example" ||
-		!v.AutoRun || v.RoutingUnsent {
-		t.Errorf("settings: %+v", v.MailSettings)
+	// The setup's requesters are ignored: the owners are the team's.
+	if v.RoutingVersion != 2 || v.OwnersSent || slices.Contains(v.Owners, "lee@client.example") {
+		t.Errorf("settings: %+v %v", v.MailSettings, v.Owners)
 	}
 	var rs replySettings
 	var worker map[string]any
@@ -211,7 +210,7 @@ func TestOnlyAnAdminSetsUpAWorkersMail(t *testing.T) {
 		instructions, _ = tr.Read(instructionsPath)
 		return nil
 	})
-	if rs.V != replySettingsV || rs.Mode != modeFull || rs.SignOff || rs.Owner != "dana@example.com" || rs.Firm != "Smith CPA" || rs.Revision != 1 {
+	if rs.V != replySettingsV || rs.Mode != modeFull || rs.SignOff || rs.Owner != "" || rs.Firm != "Smith CPA" || rs.Revision != 1 {
 		t.Errorf("reply settings: %+v", rs)
 	}
 	if worker["name"] != "ap.smith" || string(instructions) != setup.Instructions {

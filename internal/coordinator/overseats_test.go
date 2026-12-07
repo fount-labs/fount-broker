@@ -330,3 +330,48 @@ func TestBillingSavedWithoutOverSeatsSinceReadsWithin(t *testing.T) {
 		t.Fatalf("over since %s", b.OverSeatsSince)
 	}
 }
+
+// A team's owners are the members who hold a seat: past the grace, the
+// member over the seats isn't one. A billing answer that changes the seats
+// passes over the team's workers, so the edge's list follows.
+func TestOwnersAreTheMembersWithASeat(t *testing.T) {
+	f := newBillingFixture(t)
+	f.c.mail = &mailLoop{wake: make(chan struct{}, 1), kicked: map[string]bool{}}
+	f.pay(t, seats(5), nil)
+	d := newTestDevice(t)
+	f.tt.set("m_bob", "bob", RoleReviewer, d)
+	if err := f.push(t); err != nil {
+		t.Fatal(err)
+	}
+	w, err := f.tt.addWorker(f.admin, "acme", DEK{2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range []string{"acme", "maria", "bob"} {
+		f.c.noteVerifiedEmail(a, a+"@firm.example")
+	}
+	if got := fmt.Sprint(f.c.ownersOf(w.ID, "")); got != "[acme@firm.example bob@firm.example maria@firm.example]" {
+		t.Fatalf("owners within the seats %s", got)
+	}
+
+	kicked := func() bool {
+		f.c.mail.mu.Lock()
+		defer f.c.mail.mu.Unlock()
+		k := f.c.mail.kicked[w.ID]
+		delete(f.c.mail.kicked, w.ID)
+		return k
+	}
+	kicked()
+	f.pay(t, seats(2), nil)
+	if !kicked() {
+		t.Fatal("cutting the seats didn't pass over the team's workers")
+	}
+	f.advance(overSeatsGrace)
+	if got := fmt.Sprint(f.c.ownersOf(w.ID, "")); got != "[acme@firm.example maria@firm.example]" {
+		t.Fatalf("owners past the grace %s", got)
+	}
+	f.pay(t, seats(2), nil)
+	if kicked() {
+		t.Fatal("the same answer passed over the team's workers again")
+	}
+}

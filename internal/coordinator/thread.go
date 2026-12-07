@@ -57,8 +57,8 @@ type threadRecord struct {
 	Schema   int    `json:"schema"`
 	ID       string `json:"id"`
 	WorkerID string `json:"workerId"`
-	// Origin is "app", a thread started by startThread, or "mail", one an
-	// email started (mailthread.go).
+	// Origin is "mail", one an email started (mailthread.go), or "app", one
+	// started in Fount before work was asked for by email alone.
 	Origin string `json:"origin"`
 	// Handle is the thread's reply-token handle, once it has one, and
 	// Participants the requesters on a mail thread.
@@ -88,9 +88,6 @@ type threadRecord struct {
 	// before one setting per worker also hold replyMode and modeSet, which
 	// are no longer read.
 	reply *replySettings
-	// recipients is who a reply on it would go to (replyRecipients), for
-	// its turns' canDraftReply; withReply fills it in.
-	recipients []string
 	// sources is, by job ID, the given file each of its outbox files is a
 	// copy of (keepOutboxSources), for its turn's outputs; withSources fills
 	// it in.
@@ -124,8 +121,8 @@ type threadEntry struct {
 	At   time.Time `json:"at"`
 	Kind string    `json:"kind"`
 	// A note's author and text, and the job it started; with files, its
-	// message folder in the thread and the files' worker-root paths
-	// (noteuploads.go).
+	// message folder in the thread and the files' worker-root paths. Notes
+	// are from before work was asked for by email alone.
 	Device string   `json:"device,omitempty"`
 	Text   string   `json:"text,omitempty"`
 	Folder string   `json:"folder,omitempty"`
@@ -135,14 +132,12 @@ type threadEntry struct {
 	// here too. Proposed and Decided are a turn's from before jobs only read
 	// the worker's Files: the changes it proposed (jobs/<job id>/proposed/),
 	// by the path each would have in the worker root, and what became of
-	// each one decided. They are only shown. Summaries are what the job said
-	// changed in each of its outputs, by tree path (keepOutputSummaries).
-	JobID     string            `json:"jobId,omitempty"`
-	State     string            `json:"state,omitempty"`
-	Outputs   []string          `json:"outputs,omitempty"`
-	Summaries map[string]string `json:"summaries,omitempty"`
-	Proposed  []string          `json:"proposed,omitempty"`
-	Decided   map[string]string `json:"decided,omitempty"`
+	// each one decided. They are only shown.
+	JobID    string            `json:"jobId,omitempty"`
+	State    string            `json:"state,omitempty"`
+	Outputs  []string          `json:"outputs,omitempty"`
+	Proposed []string          `json:"proposed,omitempty"`
+	Decided  map[string]string `json:"decided,omitempty"`
 	// An event's code and arguments: fixed text, filled in when shown.
 	Code string            `json:"code,omitempty"`
 	Args map[string]string `json:"args,omitempty"`
@@ -153,13 +148,12 @@ type threadEntry struct {
 	Steps []workStep `json:"steps,omitempty"`
 	// An ended turn's enclave: where its job ran, and the runner's release.
 	Enclave *RunnerEnclave `json:"enclave,omitempty"`
+	// A turn's model: the id its job ran on (Job.Model), once known.
+	Model string `json:"model,omitempty"`
 	// A question's wait, its state in State, its text in Text and the job
 	// that asked it in JobID.
 	WaitID string `json:"waitId,omitempty"`
 	Detail string `json:"detail,omitempty"`
-	// Fetch makes the question a request to fetch this page, which a member
-	// approves in the app alone (webaccess.go).
-	Fetch string `json:"fetch,omitempty"`
 	// Once settled, how (question.go); Forward once forwarded.
 	Answer  *questionAnswer  `json:"answer,omitempty"`
 	Forward *questionForward `json:"forward,omitempty"`
@@ -179,12 +173,16 @@ type threadJob struct {
 	ID    string   `json:"id"`
 	State JobState `json:"state"`
 	Rev   uint64   `json:"rev"`
+	// Told says the job's end was dealt with for its owners: a failed or
+	// stopped job's notice was sent to the owners then on the thread, or it
+	// ended before owners were worked out (oldmail.go). Nothing is sent
+	// about it after.
+	Told bool `json:"told,omitempty"`
 }
 
 func (j threadJob) unfinished() bool { return j.State == JobQueued || j.State == JobRunning }
 
-func threadPath(id string) string    { return threadsDir + id + ".json" }
-func threadOpsPath(id string) string { return threadsDir + id + ".ops.json" }
+func threadPath(id string) string { return threadsDir + id + ".json" }
 
 func loadThread(t *Tree, id string) (*threadRecord, error) {
 	if checkID("thread", id) != nil {
@@ -349,6 +347,8 @@ func queuedReason(cur jobView) string {
 type jobView struct {
 	State JobState
 	Error string
+	// Model is the model id the job runs on, once it has started.
+	Model string
 	// Queued is why a queued job hasn't started, once the scheduler has
 	// tried it (queuedBusy, queuedWaiting), or queuedCredits.
 	Queued string
@@ -360,25 +360,24 @@ type jobView struct {
 // failed when it fails. A job the thread already saw end is never changed
 // again: a cancel the thread recorded stands even if the job finished first.
 // left lists what a finished job left. It reports whether anything changed.
-// jobFiles are what a finished job left: its outbox and what changed in each
-// file, and its turn summary, nil when its events have none that holds.
+// jobFiles are what a finished job left: its outbox, and its turn summary,
+// nil when its events have none that holds.
 type jobFiles struct {
-	outputs   []string
-	summaries map[string]string
-	turn      *turnSummary
-	enclave   *RunnerEnclave
+	outputs []string
+	turn    *turnSummary
+	enclave *RunnerEnclave
 }
 
 // endTurn fills an ended turn from what its job left, and asks the question
 // the job ended on.
 func (th *threadRecord) endTurn(e *threadEntry, f jobFiles, rev uint64, now time.Time) error {
-	e.State, e.Outputs, e.Summaries, e.Enclave = turnDone, f.outputs, f.summaries, f.enclave
+	e.State, e.Outputs, e.Enclave = turnDone, f.outputs, f.enclave
 	if f.turn == nil {
 		return nil
 	}
 	e.Text, e.Steps = f.turn.Text, f.turn.Steps
 	if q := f.turn.Question; q != nil {
-		_, err := th.push(rev, now, threadEntry{Kind: entryQuestion, JobID: e.JobID, State: questionOpen, WaitID: q.WaitID, Text: q.Text, Detail: q.Detail, Fetch: q.Fetch, AskedOf: th.requesterOf(e.JobID)})
+		_, err := th.push(rev, now, threadEntry{Kind: entryQuestion, JobID: e.JobID, State: questionOpen, WaitID: q.WaitID, Text: q.Text, Detail: q.Detail, AskedOf: th.requesterOf(e.JobID)})
 		return err
 	}
 	return nil
@@ -397,6 +396,13 @@ func (th *threadRecord) followJobs(jobs map[string]jobView, left func(jobID stri
 		}
 		rev := th.Revision + 1
 		live := th.liveTurn(j.ID)
+		if cur.State == j.State && cur.State == JobRunning && live != nil && cur.Model != "" && live.Model != cur.Model {
+			// The model a running job's turn runs on, once it started.
+			live.Model, live.Rev = cur.Model, rev
+			th.finish(rev, now)
+			changed = true
+			continue
+		}
 		if cur.State == j.State {
 			// A queued job's turn shows why it waits, once it does.
 			if cur.State != JobQueued || cur.Queued == "" || live != nil && live.Queued == cur.Queued {
@@ -444,7 +450,12 @@ func (th *threadRecord) followJobs(jobs map[string]jobView, left func(jobID stri
 				live.State = turnCancelled
 			}
 		}
-		if cur.State == JobFailed {
+		switch {
+		case cur.State == JobFailed && cur.Error == errJobTimedOut.Error():
+			if err := th.event(rev, now, eventJobTimedOut, map[string]string{"jobId": j.ID}); err != nil {
+				return changed, err
+			}
+		case cur.State == JobFailed:
 			args := map[string]string{"jobId": j.ID}
 			if cur.Error != "" {
 				args["error"] = cur.Error
@@ -453,11 +464,24 @@ func (th *threadRecord) followJobs(jobs map[string]jobView, left func(jobID stri
 				return changed, err
 			}
 		}
+		th.noteTurnModel(j.ID, cur.Model, rev)
 		j.State, j.Rev = cur.State, rev
 		th.finish(rev, now)
 		changed = true
 	}
 	return changed, nil
+}
+
+// noteTurnModel names model on jobID's turns that don't name it, at rev.
+func (th *threadRecord) noteTurnModel(jobID, model string, rev uint64) {
+	if model == "" {
+		return
+	}
+	for i := range th.Entries {
+		if e := &th.Entries[i]; e.Kind == entryTurn && e.JobID == jobID && e.Model != model {
+			e.Model, e.Rev = model, rev
+		}
+	}
 }
 
 // followJob brings a thread up to its jobs' states, after one changed. A job
@@ -486,7 +510,7 @@ func (c *Coordinator) follow(t *Tree, th *threadRecord) (bool, error) {
 	c.mu.Lock()
 	for _, j := range th.Jobs {
 		if held, ok := c.state.Jobs[j.ID]; ok {
-			jobs[j.ID] = jobView{State: held.State, Error: held.Error}
+			jobs[j.ID] = jobView{State: held.State, Error: held.Error, Model: held.Model}
 			switch held.State {
 			case JobQueued:
 				jobs[j.ID] = jobView{State: held.State, Queued: c.queued[j.ID]}
@@ -503,8 +527,6 @@ func (c *Coordinator) follow(t *Tree, th *threadRecord) (bool, error) {
 	left := func(jobID string) jobFiles {
 		var f jobFiles
 		f.outputs = t.List(jobOutbox(jobID))
-		// Summaries that don't read are left out, as a job without them.
-		_, _ = readJSON(t, outputSummariesPath(jobID), &f.summaries)
 		if events, err := t.Read(prefixJobs + jobID + "/events.jsonl"); err == nil {
 			// A summary that doesn't hold is dropped; the error would quote
 			// nothing, but the turn shows its state and files without it.
@@ -624,10 +646,8 @@ type turnView struct {
 	// release the coordinator verified its runner runs. Absent for a turn
 	// that ended before the coordinator kept it.
 	Enclave *RunnerEnclave `json:"enclave,omitempty"`
-	// CanDraftReply says draftReply can make this turn's email: it ended
-	// with an answer, was asked for in Fount, has no reply draft, and the
-	// thread has a requester to reply to.
-	CanDraftReply bool `json:"canDraftReply,omitempty"`
+	// Model is the model id the turn's job ran on, once known.
+	Model string `json:"model,omitempty"`
 }
 
 type attachmentView struct {
@@ -639,7 +659,6 @@ type attachmentView struct {
 	// Source is the worker-root path of the given file an outbox file is a
 	// copy of, edited or not.
 	Source string `json:"source,omitempty"`
-	Note   string `json:"note,omitempty"`
 }
 
 type eventView struct {
@@ -669,20 +688,11 @@ func (th *threadRecord) header() ThreadHeader {
 	}
 }
 
-// withReply reads the worker's reply settings into th, for its header, and
-// who a reply would go to, for its turns.
-func (th *threadRecord) withReply(t *Tree) error {
+// withReply reads the worker's reply settings into th, for its header.
+func (c *Coordinator) withReply(t *Tree, th *threadRecord) error {
 	rs, err := loadReplySettings(t)
 	th.reply = rs
-	if err != nil {
-		return err
-	}
-	s, err := loadMailSettings(t)
-	if err != nil {
-		return err
-	}
-	th.recipients = th.replyRecipients(s)
-	return nil
+	return err
 }
 
 // withSources reads, for each turn with outputs, the given files they are
@@ -742,14 +752,13 @@ func (th *threadRecord) display(since uint64) []DisplayEntry {
 		case entryTurn:
 			head.Kind = "agent-turn"
 			v := turnView{
-				entryHead: head, JobID: e.JobID, Steps: e.Steps, Text: e.Text, Live: e.State == turnLive, Queued: e.Queued, Enclave: e.Enclave,
-				CanDraftReply: len(th.recipients) > 0 && th.draftable(e) == nil,
+				entryHead: head, JobID: e.JobID, Steps: e.Steps, Text: e.Text, Live: e.State == turnLive, Queued: e.Queued, Enclave: e.Enclave, Model: e.Model,
 			}
 			if v.Steps == nil {
 				v.Steps = []workStep{}
 			}
 			for _, p := range e.Outputs {
-				v.Files = append(v.Files, attachmentView{Name: path.Base(p), Path: p, Note: e.Summaries[p], Source: th.sources[e.JobID][p].Path})
+				v.Files = append(v.Files, attachmentView{Name: path.Base(p), Path: p, Source: th.sources[e.JobID][p].Path})
 			}
 			for _, p := range e.Proposed {
 				// Accepting or discarding a proposal removed its file.
@@ -786,6 +795,8 @@ func eventText(code string, args map[string]string) string {
 			return "The job failed: " + args["error"]
 		}
 		return "The job failed."
+	case eventJobTimedOut:
+		return timedOutText
 	}
 	return strings.ReplaceAll(code, "_", " ")
 }

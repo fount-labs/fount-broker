@@ -220,28 +220,22 @@ const (
 // only the index step writes, scripts and system clutter (notOutput), and the
 // inputs a job reads but can't change, which are dropped and counted:
 // instructions.md, memory.md, and the emails and listings in threads/.
-// What the job said changed in each output (outputsFile) is kept beside them.
 // thread is the job's own thread folder (threads/<folder>/), or "".
 func collect(dirs JobDirs, given map[string]string, jobID, thread string) (*Results, error) {
 	r := &Results{Writes: map[string][]byte{}}
 	made := map[string][]byte{}
-	wrote := map[string]string{}
-	var said []byte
 	budget := &budget{}
 	err := walkFiles(dirs.Workspace, budget, func(rel string, data []byte) {
 		switch {
 		case strings.HasPrefix(rel, fountDir+"/"):
 			r.Writes[prefixFount+strings.TrimPrefix(rel, fountDir+"/")] = data
-		case rel == outputsFile:
-			said = data
 		case strings.HasPrefix(rel, dirScratch):
 		case given[rel] == hashOf(data):
 		case notOutput(rel):
 		case isInput(rel):
 			r.Dropped = append(r.Dropped, rel)
 		case strings.HasPrefix(rel, dirOutbox):
-			wrote[rel] = jobOutbox(jobID) + strings.TrimPrefix(rel, dirOutbox)
-			r.Writes[wrote[rel]] = data
+			r.Writes[jobOutbox(jobID)+strings.TrimPrefix(rel, dirOutbox)] = data
 		default:
 			made[rel] = data
 		}
@@ -259,7 +253,6 @@ func collect(dirs JobDirs, given map[string]string, jobID, thread string) (*Resu
 	for _, rel := range slices.Sorted(maps.Keys(made)) {
 		out := jobOutbox(jobID) + uniqueName(outputName(rel), taken)
 		r.Writes[out] = made[rel]
-		wrote[rel] = out
 		if _, ok := given[rel]; ok {
 			edited[out] = rel
 		}
@@ -267,78 +260,7 @@ func collect(dirs JobDirs, given map[string]string, jobID, thread string) (*Resu
 	if err := keepOutboxSources(r, given, edited, jobID, thread); err != nil {
 		return nil, err
 	}
-	if err := keepOutputSummaries(r, said, wrote, given, jobID); err != nil {
-		return nil, err
-	}
 	return r, nil
-}
-
-// outputsFile is where a job says what changed in each file it made or
-// edited (new-tab-agent-threads.md R2): {path: summary}, by the path it
-// wrote the file at. It is under scratch/, so it is never an output itself,
-// and the agent's file tools can write it, which they refuse under .fount/.
-const outputsFile = dirScratch + "outputs.json"
-
-// maxSummaryRunes bounds an output's summary: one line in the reply's list.
-const maxSummaryRunes = 200
-
-// outputSummariesPath holds what the job said changed in each outbox file,
-// by its tree path (jobs/<job id>/outbox/…).
-func outputSummariesPath(jobID string) string { return prefixJobs + jobID + "/summaries.json" }
-
-// keepOutputSummaries keeps the summaries a job wrote to outputsFile (said)
-// for its outputs: wrote is each output's path in the workspace and its
-// tree path. A key names an output by the path the job wrote it at, by its
-// outbox path, or by a file name only one output has. A summary is its
-// first line. An unchanged copy of a given file has none: nothing changed
-// in it. What doesn't parse or name an output is left out: the reply still
-// says whether each file is new or changed.
-func keepOutputSummaries(r *Results, said []byte, wrote, given map[string]string, jobID string) error {
-	var raw map[string]any
-	if len(said) == 0 || json.Unmarshal(said, &raw) != nil {
-		return nil
-	}
-	same := map[string]bool{}
-	for _, hash := range given {
-		same[hash] = true
-	}
-	byName := map[string][]string{}
-	for rel, out := range wrote {
-		for _, name := range []string{path.Base(rel), path.Base(out)} {
-			name = strings.ToLower(name)
-			if !slices.Contains(byName[name], out) {
-				byName[name] = append(byName[name], out)
-			}
-		}
-	}
-	summaries := map[string]string{}
-	for key, v := range raw {
-		text, _ := v.(string)
-		text = cut(firstLine(text), maxSummaryRunes)
-		key = strings.TrimPrefix(path.Clean("/"+strings.ReplaceAll(strings.TrimSpace(key), `\`, "/")), "/")
-		out, ok := wrote[key]
-		if !ok {
-			if rest, inOutbox := strings.CutPrefix(key, dirOutbox); inOutbox {
-				out = jobOutbox(jobID) + rest
-				_, ok = r.Writes[out]
-			}
-		}
-		if outs := byName[strings.ToLower(path.Base(key))]; !ok && len(outs) == 1 {
-			out, ok = outs[0], true
-		}
-		if ok && text != "" && !same[hashOf(r.Writes[out])] {
-			summaries[out] = text
-		}
-	}
-	if len(summaries) == 0 {
-		return nil
-	}
-	data, err := json.Marshal(summaries)
-	if err != nil {
-		return err
-	}
-	r.Writes[outputSummariesPath(jobID)] = data
-	return nil
 }
 
 // outputName is the path under the outbox of a file a job made or changed

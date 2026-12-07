@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 	"time"
@@ -21,10 +22,8 @@ import (
 //
 // A record moves through these states, each written in a tree change:
 //
-//	draft ──approve──▶ sending ──▶ sent | partly_sent | failed | maybe_sent
-//	draft ──discard──▶ discarded
-//	failed ──sendAgain──▶ sending (the same bytes, the same Message-ID)
-//	maybe_sent ──sendAgain{duplicateOk}──▶ a new record, attempt+1, a new Message-ID
+//	draft ──agentSend──▶ sending ──▶ sent | partly_sent | failed | maybe_sent
+//	failed (RECIPIENT_NOT_ALLOWED) ──▶ a new record, attempt+1, for the owners left (replyToOwners)
 //	sending ──▶ skipped (a notice to someone the edge won't mail yet)
 //
 // "sending" is committed before anything is posted. The driver (runSends)
@@ -51,13 +50,12 @@ const (
 
 	// A record's states. sent, partly_sent, maybe_sent and failed are
 	// Desktop's SendState.
-	sendDraft     = "draft"
-	sendSending   = "sending"
-	sendSent      = "sent"
-	sendPartly    = "partly_sent"
-	sendMaybe     = "maybe_sent"
-	sendFailed    = "failed"
-	sendDiscarded = "discarded"
+	sendDraft   = "draft"
+	sendSending = "sending"
+	sendSent    = "sent"
+	sendPartly  = "partly_sent"
+	sendMaybe   = "maybe_sent"
+	sendFailed  = "failed"
 	// sendSkipped is a notice the edge wouldn't post because its recipient
 	// hasn't emailed the worker yet, so isn't proved to it ("not_proven").
 	// Fount shows the notice anyway; nothing is wrong and nothing is retried.
@@ -102,7 +100,7 @@ type sendRecord struct {
 	Kind     string `json:"kind"`
 	ThreadID string `json:"threadId"`
 	// A reply's draft and its revision, and which attempt at it this is: 1,
-	// then one more for each new Message-ID sendAgain made.
+	// then one more for each new Message-ID it was built again under.
 	DraftID   string `json:"draftId,omitempty"`
 	DraftRev  int    `json:"draftRev,omitempty"`
 	Attempt   int    `json:"attempt"`
@@ -161,7 +159,8 @@ type approval struct {
 	DKIM  string `json:"dkim,omitempty"`
 	Email string `json:"email,omitempty"`
 	// Member is the approver's team member id; Token the approving
-	// device's signed approval (approvalsig.go), for an approval in the app.
+	// device's signed approval, for an approval in the app before every
+	// reply was the agent's.
 	Member string `json:"member,omitempty"`
 	// Resent is who asked for this attempt after an earlier one may have
 	// arrived; the approval above is still the one that signed it.
@@ -316,6 +315,7 @@ func (c *Coordinator) runSends(ctx context.Context, workerID string) error {
 	}
 	var list []due
 	var keys *mail.Keys
+	var address string
 	now := time.Now().UTC()
 	err := c.view(workerID, anyDevice, func(t *Tree) error {
 		ids, err := loadOutbox(t)
@@ -329,6 +329,7 @@ func (c *Coordinator) runSends(ctx context.Context, workerID string) error {
 		if keys, err = c.mailKeys(mb); err != nil {
 			return err
 		}
+		address = mb.Address
 		for _, id := range ids {
 			r, err := loadSend(t, id)
 			if err != nil {
@@ -353,7 +354,7 @@ func (c *Coordinator) runSends(ctx context.Context, workerID string) error {
 		if ctx.Err() != nil {
 			break
 		}
-		out := c.attemptSend(ctx, sender, keys, workerID, d.rec, d.raw)
+		out := c.attemptSend(ctx, sender, keys, workerID, address, d.rec, d.raw)
 		if err := c.recordOutcome(workerID, d.rec.ID, out); err != nil {
 			errs = append(errs, fmt.Errorf("send %s: %w", d.rec.ID, err))
 			continue
@@ -367,7 +368,7 @@ func (c *Coordinator) runSends(ctx context.Context, workerID string) error {
 
 // attemptSend is one try at r: the query, then a post if the edge hasn't
 // the message or asks for it again.
-func (c *Coordinator) attemptSend(ctx context.Context, sender MailSender, keys *mail.Keys, workerID string, r *sendRecord, raw []byte) sendOutcome {
+func (c *Coordinator) attemptSend(ctx context.Context, sender MailSender, keys *mail.Keys, workerID, address string, r *sendRecord, raw []byte) sendOutcome {
 	if sha256Hex(raw) != r.Hash || !hmac.Equal([]byte(r.Seal), []byte(c.sealOf(workerID, r))) {
 		// The bytes or the approval aren't what was approved: never post.
 		return sendOutcome{state: sendFailed, failure: failure(CodeBadMessage)}
@@ -393,6 +394,14 @@ func (c *Coordinator) attemptSend(ctx context.Context, sender MailSender, keys *
 	case sentNone:
 	default:
 		return sendOutcome{retry: sendBackoff(r.Tries), why: retryQueryUnknown}
+	}
+	// The last gate (email-only-agents.md C3): a reply, a question or a
+	// notice about a thread posts only to the worker's owners as they are
+	// now, and only those the edge has proved. One who isn't since it was
+	// built fails it, and recordOutcome builds it again for the rest.
+	if who := c.notOwners(workerID, address, r); len(who) > 0 {
+		log.Printf("worker %s: send %s not posted: %d recipients are no longer owners", workerID, r.ID, len(who))
+		return sendOutcome{state: sendFailed, failure: failure(CodeRecipientNotAllowed)}
 	}
 	post := sender.Send
 	if r.Kind == sendKindInvite {
@@ -581,12 +590,93 @@ func (c *Coordinator) recordOutcome(workerID, id string, out sendOutcome) error 
 				return err
 			}
 		}
+		if r.State == sendFailed && r.Error != nil && r.Error.Code == CodeRecipientNotAllowed {
+			if r.Kind == sendKindReply {
+				return c.replyToOwners(t, workerID, r, now)
+			}
+			return nil
+		}
 		bounced := slices.ContainsFunc(r.Delivery, func(d delivered) bool { return d.Status == deliveryRefused })
 		if r.Kind != sendKindNotice && r.Kind != sendKindInvite && (bounced || r.State == sendMaybe || r.State == sendFailed) {
 			return c.problemNotice(t, workerID, r.ThreadID, noticeBounced, r.ID, now)
 		}
 		return nil
 	})
+}
+
+// notOwners are r's recipients who aren't owners of workerID, whose address
+// is address, that it may email now (mailableOwners), when r is a reply, a
+// question or a notice about a thread (a failed or stopped job, a bounce,
+// an email not run): nobody else may get one. An account's own notices,
+// which carry no thread, go to its admins.
+func (c *Coordinator) notOwners(workerID, address string, r *sendRecord) []string {
+	threadNotice := r.Kind == sendKindNotice && r.ThreadID != ""
+	if r.Kind != sendKindReply && r.Kind != sendKindQuestion && !threadNotice {
+		return nil
+	}
+	owners := c.mailableOwners(workerID, address)
+	var out []string
+	for _, to := range r.To {
+		if !isOwner(owners, to) {
+			out = append(out, to)
+		}
+	}
+	return out
+}
+
+// replyToOwners builds the agent's reply r again, as a new attempt, for
+// those of its recipients who are still owners, and sends it; with none
+// left, or for a reply a person approved to whom it was, it stays failed.
+func (c *Coordinator) replyToOwners(t *Tree, workerID string, r *sendRecord, now time.Time) error {
+	th, err := loadThread(t, r.ThreadID)
+	if errors.Is(err, ErrNoThread) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	e := th.entry(r.DraftID)
+	if !r.Agent || e == nil || e.Draft == nil || e.Draft.SendID != r.ID {
+		return nil
+	}
+	mb, err := loadMailbox(t)
+	if err != nil {
+		return err
+	}
+	// The same owners the last gate passes, or it would fail again.
+	owners := c.mailableOwners(workerID, mb.Address)
+	var to []string
+	for _, a := range e.Draft.To {
+		if isOwner(owners, a) {
+			to = append(to, a)
+		}
+	}
+	if len(to) == 0 {
+		return nil
+	}
+	rs, err := loadReplySettings(t)
+	if err != nil {
+		return err
+	}
+	e.Draft.To = to
+	if err := c.buildDraft(t, th, mb, rs, e.ID, e.Draft, r.Attempt+1, now); err != nil {
+		return err
+	}
+	next, err := loadSend(t, e.Draft.SendID)
+	if err != nil {
+		return err
+	}
+	next.Agent = true
+	if err := c.startSending(t, workerID, next, now); err != nil {
+		return err
+	}
+	rev := th.Revision + 1
+	e.Draft.Send, e.Rev = next.view(), rev
+	if err := th.event(rev, now, "send_again", map[string]string{"sentId": r.ID, "was": "not_owner", "newSentId": next.ID}); err != nil {
+		return err
+	}
+	th.finish(rev, now)
+	return saveThread(t, th)
 }
 
 // mirrorSend shows a reply's send state on its draft entry.

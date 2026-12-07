@@ -156,7 +156,6 @@ challenge covers both:
 | `address` | `POST /address` | the parent mailbox |
 | `address_remove` | `POST /address/remove` | any mailbox of the handle, or the removed one |
 | `routing` | `PUT /routing` | the mailbox |
-| `connect` | `POST /connect` | the mailbox |
 | `send` | `POST /send`, with a body of up to 34 MiB | the mailbox |
 | `renew` | `POST /entitlement` | the mailbox |
 | `recover_challenge` | `GET /recover/{mailbox}?kc={path}`, `path` 64 lowercase hex | the mailbox |
@@ -313,12 +312,8 @@ unless the job put an outbox file there itself. An outbox file that is a file
 the job was given names it in `jobs/<job id>/outbox.json`: the one with its
 bytes (`same`), or else the one with its name, a ` v<n>` aside, preferring
 the job's own thread, then `files/`. An unchanged copy of the thread's own
-file isn't attached; the reply's Changes list names each file it carries,
-once, as `- name: summary`. The summary is the one line the job wrote for
-that file in `scratch/outputs.json` (`{path: summary}`, by the path it wrote
-it at), kept at `jobs/<job id>/summaries.json` and on the turn's and the
-reply's files as their `note`; else `changed` or `new`. An unchanged Context
-file is always `unchanged`. `scratch/` is otherwise thrown away, and any
+file isn't attached; the reply's Attached list names each file it carries,
+once, by name alone. `scratch/` is thrown away unread, and any
 other change, an input's, is dropped and counted. A
 thread's turn lists the job's outbox; a turn from before this lists its
 proposals as files, a pending one by its kept
@@ -404,7 +399,8 @@ customer data, keys or network.
    coordinator's first frame: an agent job, its model route's destination
    (`config.route` in the job file; only `tinfoil`, so
    `tinfoil.chat_completions`), `tinfoil.convert_file`, and
-   `tinfoil.websearch` / `tinfoil.webfetch` as its web rule allows; the index
+   `tinfoil.websearch` if its web rule is search (never `tinfoil.webfetch`:
+   Cloud jobs don't fetch pages); the index
    step, `tinfoil.convert_file`; an agent job with any other route, nothing.
    Everything else in the policy is refused before it's sent, since anything
    in the sandbox, a script included, can reach the socket.

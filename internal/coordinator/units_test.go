@@ -211,77 +211,19 @@ func TestSourceNameDropsAVersion(t *testing.T) {
 	}
 }
 
-// A job's summaries are kept for its outputs, by tree path, whichever way
-// it named each: by the path it wrote, its outbox path, or a name only one
-// output has. The summaries file is never an output.
-func TestCollectKeepsWhatAJobSaidChanged(t *testing.T) {
+// What a job writes to scratch/outputs.json is never read: no summaries are
+// kept, and it isn't an output.
+func TestCollectIgnoresOutputsJSON(t *testing.T) {
 	base := t.TempDir()
 	dirs := JobDirs{Workspace: filepath.Join(base, "ws"), Index: filepath.Join(base, "ix"), Data: filepath.Join(base, "data")}
-	given := map[string]string{
-		"files/plan.md": hashOf([]byte("plan")), "threads/1 Q3/01 x/attachments/report.xlsx": hashOf([]byte("report")),
-		"files/guide.md": hashOf([]byte("guide")),
-	}
-	long := strings.Repeat("word ", 60)
-	for rel, data := range map[string]string{
-		"files/plan.md": "plan, edited",
-		"threads/1 Q3/01 x/attachments/report.xlsx": "report, edited",
-		"outbox/reply.md": "Dear Ann",
-		"outbox/guide.md": "guide",
-		"memo.md":         "a memo",
-		"a/notes.md":      "notes a",
-		"b/notes.md":      "notes b",
-		"scratch/tmp.txt": "tmp",
-		"scratch/outputs.json": `{
-			"files/plan.md": "  Moved the close to the 5th.\nSecond line.",
-			"./threads/1 Q3/01 x/attachments/report.xlsx": "Reconciled March.",
-			"/outbox/reply.md": "` + long + `",
-			"guide.md": "Nothing changed.",
-			"/work/memo.md": "Wrote the memo.",
-			"notes.md": "Which one?",
-			"b/notes.md": "",
-			"missing.md": "Not an output.",
-			"memo.md ": 7
-		}`,
-	} {
-		writeInto(dirs.Workspace, rel, []byte(data))
-	}
-	r, err := collect(dirs, given, "j_1", "threads/1 Q3/")
+	writeInto(dirs.Workspace, "memo.md", []byte("a memo"))
+	writeInto(dirs.Workspace, "scratch/outputs.json", []byte(`{"memo.md": "Wrote the memo."}`))
+	r, err := collect(dirs, nil, "j_1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for p := range r.Writes {
-		if strings.Contains(p, "outputs.json") {
-			t.Errorf("kept %s", p)
-		}
-	}
-	var got map[string]string
-	if err := json.Unmarshal(r.Writes[outputSummariesPath("j_1")], &got); err != nil {
-		t.Fatalf("summaries: %v %s", err, r.Writes[outputSummariesPath("j_1")])
-	}
-	out := "jobs/j_1/outbox/"
-	want := map[string]string{
-		out + "plan.md":     "Moved the close to the 5th.",
-		out + "report.xlsx": "Reconciled March.",
-		out + "reply.md":    cut(strings.TrimSpace(long), maxSummaryRunes),
-		out + "memo.md":     "Wrote the memo.",
-	}
-	if !maps.Equal(got, want) {
-		t.Fatalf("summaries %v\nwant %v", got, want)
-	}
-
-	for name, said := range map[string]string{"none": "", "garbled": "{not json", "a list": `["memo.md"]`} {
-		os.RemoveAll(dirs.Workspace)
-		writeInto(dirs.Workspace, "memo.md", []byte("a memo"))
-		if said != "" {
-			writeInto(dirs.Workspace, outputsFile, []byte(said))
-		}
-		r, err := collect(dirs, nil, "j_2", "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, ok := r.Writes[outputSummariesPath("j_2")]; ok || len(r.Writes) != 1 {
-			t.Errorf("%s: kept %v", name, slices.Collect(maps.Keys(r.Writes)))
-		}
+	if got := slices.Collect(maps.Keys(r.Writes)); !slices.Equal(got, []string{"jobs/j_1/outbox/memo.md"}) {
+		t.Fatalf("kept %v", got)
 	}
 }
 

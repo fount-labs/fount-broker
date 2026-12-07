@@ -11,13 +11,13 @@ import (
 )
 
 // newAgentSendRig is a send rig on an enrolled coordinator, so the edge
-// takes the requester list and nothing holds a reply for it.
+// takes the owner list.
 func newAgentSendRig(t *testing.T) *sendRig {
 	t.Helper()
 	r := sendRigOn(t, genRig(t, MailConfig{Send: true}), modeFull)
 	r.pass()
-	if s := r.settings(r.w.ID); s.RoutingUnsent {
-		t.Fatalf("the edge hasn't the requesters: %+v", s)
+	if s := r.settings(r.w.ID); !s.OwnersSent || len(s.EdgeOwners) == 0 {
+		t.Fatalf("the edge hasn't the owners: %+v", s)
 	}
 	return r
 }
@@ -174,9 +174,6 @@ func TestAReplyWithoutSignOffIsSentByTheAgent(t *testing.T) {
 		t.Fatalf("notices %v", notices)
 	}
 	r.c.view(r.w.ID, anyDevice, func(tr *Tree) error {
-		if tr.Has(signoffDir + d.SendID + ".json") {
-			t.Error("a sign-off record for a reply no one approved")
-		}
 		rec, err := loadSend(tr, d.SendID)
 		if err != nil || !rec.Agent || rec.Approval != nil || rec.State != sendSent {
 			t.Errorf("record %+v %v", rec, err)
@@ -214,65 +211,32 @@ func TestAnAgentsReplyWakesTheMailLoop(t *testing.T) {
 	}
 }
 
-// A reply waits for a reviewer, with why, when the worker was paused or a
-// recipient's mail doesn't run by itself.
-func TestAReplyWithoutSignOffIsHeldWithItsReason(t *testing.T) {
-	for _, c := range []struct {
-		name string
-		// during runs inside the job.
-		during func(r *sendRig)
-		held   string
-	}{
-		{name: "paused", during: func(r *sendRig) {
-			if res := r.workerOp(r.w.ID, "op_pause", "setPaused", switchArgs{On: true}); !res.OK {
-				r.t.Errorf("setPaused: %+v", res)
-			}
-		}, held: heldPaused},
-		{name: "recipient", during: func(r *sendRig) {
-			r.c.change(r.w.ID, anyDevice, func(t *Tree) error {
-				s, err := loadMailSettings(t)
-				if err != nil {
-					return err
-				}
-				s.Requesters[0].AutoRun = false
-				return writeJSON(t, mailSettingsPath, s)
-			})
-		}, held: heldRecipient},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			r := newAgentSendRig(t)
-			r.runner.act = func(string) { c.during(r) }
-			_, d := r.replied("Q3 close")
-			if d.ByAgent || d.State != draftPending || d.Held != c.held || d.Approval != nil {
-				t.Fatalf("reply %+v", d)
-			}
-			r.pass()
-			if n := r.send.count(r.send.delivered, d.MessageID); n != 0 {
-				t.Fatalf("delivered %d times", n)
-			}
-		})
+// Every reply to an owner's request is sent by the agent: a pause while
+// the job ran, or a job not scoped to its thread, holds nothing.
+func TestEveryReplyIsSentByTheAgent(t *testing.T) {
+	r := newAgentSendRig(t)
+	r.runner.act = func(string) {
+		if res := r.workerOp(r.w.ID, "op_pause", "setPaused", switchArgs{On: true}); !res.OK {
+			r.t.Errorf("setPaused: %+v", res)
+		}
+	}
+	_, d := r.replied("Q3 close")
+	if !d.ByAgent || d.Held != "" || d.State != draftSent {
+		t.Fatalf("reply %+v", d)
 	}
 }
 
-// A job with no record of being scoped, such as one from before every mail
-// job was, or one given the whole worker, has its reply held.
-func TestAnUnscopedJobsReplyIsHeld(t *testing.T) {
+// A reply goes only to the thread's owners the edge has proved: one who
+// hasn't mailed any agent of the license yet isn't sent it.
+func TestAReplyGoesOnlyToProvedOwners(t *testing.T) {
 	r := newAgentSendRig(t)
-	th, _ := r.replied("Q3 close")
-	if err := r.c.view(r.w.ID, anyDevice, func(tr *Tree) error {
-		s, err := loadMailSettings(tr)
-		if err != nil {
-			return err
-		}
-		if why := holdReason(tr, s, mailJobIDOf(t, th), []string{"dana@example.com"}); why != "" {
-			t.Errorf("the scoped job's reply: %q", why)
-		}
-		if why := holdReason(tr, s, "j_whole_worker", []string{"dana@example.com"}); why != heldUnscoped {
-			t.Errorf("an unscoped job's reply: %q", why)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
+	r.runner.act = func(string) { r.setProved("dana@example.com", false) }
+	id := r.edge.deliver(r.mb, email{from: "dana@example.com", to: testWorkerAddr, subject: "Q3 close"})
+	r.pass()
+	waitJob(t, r.c, mailJobID(id))
+	th := r.waitStatus(r.w.ID, onlyThread(t, r.threads(r.w.ID)).ID, StatusIdle)
+	if th.draftFor(mailJobID(id)) != nil {
+		t.Fatalf("a reply to an unproved owner: %+v", th.Entries)
 	}
 }
 
@@ -312,5 +276,126 @@ func TestAJobWithoutSignOffCantWriteAnotherThreadsSession(t *testing.T) {
 	})
 	if j, _ := r.c.Job(mailJobIDOf(t, th)); j.Dropped == 0 {
 		t.Errorf("the write wasn't counted as dropped: %+v", j)
+	}
+}
+
+// sendHeldTo sends r's held draft e as the agent to to, as if it had been
+// built for them, and returns the send's id.
+func (r *sendRig) sendHeldTo(th *threadRecord, e *threadEntry, to ...string) string {
+	r.t.Helper()
+	var id string
+	if err := r.c.change(r.w.ID, anyDevice, func(t *Tree) error {
+		th, err := loadThread(t, th.ID)
+		if err != nil {
+			return err
+		}
+		mb, err := loadMailbox(t)
+		if err != nil {
+			return err
+		}
+		rs, err := loadReplySettings(t)
+		if err != nil {
+			return err
+		}
+		e := th.entry(e.ID)
+		e.Draft.To = to
+		if err := r.c.buildDraft(t, th, mb, rs, e.ID, e.Draft, 2, time.Now()); err != nil {
+			return err
+		}
+		rev := th.Revision + 1
+		if err := r.c.agentSend(t, th, e, rev, time.Now()); err != nil {
+			return err
+		}
+		id = e.Draft.SendID
+		th.finish(rev, time.Now())
+		return saveThread(t, th)
+	}); err != nil {
+		r.t.Fatal(err)
+	}
+	return id
+}
+
+// The last gate: a reply posts only to the worker's owners as they are now.
+// One who isn't fails it, and it is built again for the owners left.
+func TestAReplyToSomeoneNoLongerAnOwnerGoesOnlyToTheOwnersLeft(t *testing.T) {
+	r := newSendRig(t, modeFull)
+	th, e := r.drafted()
+	first := r.sendHeldTo(th, e, "dana@example.com", "eve@else.example")
+	var next *sendRecord
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		r.pass()
+		tree := mustTree(t, r.c, r.w.ID)
+		was, _ := loadSend(tree, first)
+		th, _ = r.c.thread(anyDevice, r.w.ID, th.ID)
+		d := th.entry(e.ID).Draft
+		if was != nil && was.State == sendFailed && d.SendID != first {
+			if was.Error == nil || was.Error.Code != CodeRecipientNotAllowed {
+				t.Fatalf("the first send %+v", was)
+			}
+			if next, _ = loadSend(tree, d.SendID); next != nil && next.State == sendSent {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the first send %+v, the draft %+v", was, d)
+		}
+	}
+	if !slices.Equal(next.To, []string{"dana@example.com"}) || !next.Agent || next.Attempt != 3 {
+		t.Fatalf("the send again %+v", next)
+	}
+	if n := len(r.send.sentTo("eve@else.example", "")); n != 0 {
+		t.Fatalf("eve was sent %d emails", n)
+	}
+	if n := len(r.send.sentTo("dana@example.com", "Re: Q3 close")); n != 1 {
+		t.Fatalf("dana was sent %d replies", n)
+	}
+}
+
+// With no owner left among its recipients, a reply stays failed.
+func TestAReplyToNoOwnerStaysFailed(t *testing.T) {
+	r := newSendRig(t, modeFull)
+	th, e := r.drafted()
+	first := r.sendHeldTo(th, e, "eve@else.example")
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		r.pass()
+		was, _ := loadSend(mustTree(t, r.c, r.w.ID), first)
+		if was != nil && was.State == sendFailed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the send %+v", was)
+		}
+	}
+	th, _ = r.c.thread(anyDevice, r.w.ID, th.ID)
+	if d := th.entry(e.ID).Draft; d.SendID != first {
+		t.Fatalf("sent again: %+v", d)
+	}
+	if n := len(r.send.sentTo("eve@else.example", "")); n != 0 {
+		t.Fatalf("eve was sent %d emails", n)
+	}
+}
+
+func TestRepliesQuestionsAndThreadNoticesAreGatedOnOwners(t *testing.T) {
+	r := newSendRig(t, modeFull)
+	// An owner the edge hasn't proved isn't one the worker may email yet.
+	unproved := r.c.notOwners(r.w.ID, r.mb.Address, &sendRecord{Kind: sendKindReply, ThreadID: "thr_1", To: []string{"dana@example.com"}})
+	if len(unproved) != 1 || unproved[0] != "dana@example.com" {
+		t.Fatalf("an unproved owner passed the gate: %v", unproved)
+	}
+	r.c.noteProved(r.w.ID, "dana@example.com", time.Now())
+	for _, c := range []struct {
+		kind, thread string
+		gated        bool
+	}{
+		{sendKindReply, "thr_1", true},
+		{sendKindQuestion, "thr_1", true},
+		{sendKindNotice, "thr_1", true},
+		{sendKindNotice, "", false},
+		{sendKindInvite, "", false},
+	} {
+		got := r.c.notOwners(r.w.ID, r.mb.Address, &sendRecord{Kind: c.kind, ThreadID: c.thread, To: []string{"dana@example.com", "eve@else.example"}})
+		if (len(got) == 1 && got[0] == "eve@else.example") != c.gated || (!c.gated && got != nil) {
+			t.Errorf("%s on %q: %v", c.kind, c.thread, got)
+		}
 	}
 }

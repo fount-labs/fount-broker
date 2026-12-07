@@ -14,11 +14,7 @@ import (
 func TestAnExportHasTheWorkersThreadsMailAndFiles(t *testing.T) {
 	r := newSendRig(t, modeNotify)
 	th, e := r.drafted()
-	if res := r.approve(th, e, "op_ok", 1); !res.OK {
-		t.Fatalf("approve: %+v", res)
-	}
-	r.pass()
-	held := r.edge.deliver(r.mb, email{from: "eve@elsewhere.example", to: testWorkerAddr, subject: "Hello"})
+	r.release(th, e)
 	r.pass()
 	if err := r.c.change(r.w.ID, anyDevice, func(t *Tree) error {
 		if err := t.Write(prefixRoot+"notes/q3.md", []byte("Q3 notes")); err != nil {
@@ -69,9 +65,6 @@ func TestAnExportHasTheWorkersThreadsMailAndFiles(t *testing.T) {
 	}
 	if !has("mail/sent/") {
 		t.Error("no sent mail")
-	}
-	if !has("mail/held/") {
-		t.Errorf("no held mail (edge id %s)", held)
 	}
 	if !has("record/mail/ledger.json") {
 		t.Error("no mail ledger")

@@ -125,8 +125,7 @@ type runnerJob struct {
 	// that predates it still takes those.
 	FromApp bool `json:"fromApp,omitempty"`
 	// Web is the JobSpec's, which fount-runner hands on to the job (job.ts's
-	// JobFrame, web): which web tools the agent gets, and the pages it may
-	// fetch without asking. Absent is Off.
+	// JobFrame, web): whether the agent may search the web. Absent is Off.
 	Web *jobweb.Web `json:"web,omitempty"`
 }
 

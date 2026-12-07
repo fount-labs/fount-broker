@@ -32,9 +32,7 @@ func TestTheRestoreDrill(t *testing.T) {
 
 	// A reply approved and about to go.
 	th, e := s.drafted()
-	if res := s.approve(th, e, "op_ok", 1); !res.OK {
-		t.Fatalf("approve: %+v", res)
-	}
+	s.release(th, e)
 	b1, err := r.c.Backup(ctx)
 	if err != nil || b1 == "" {
 		t.Fatalf("backup: %q %v", b1, err)

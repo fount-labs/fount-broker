@@ -454,11 +454,11 @@ func TestTheAccountAPIServesOnlyItsAccount(t *testing.T) {
 	if code, out := do(t, acme, "GET", "/v1/workers/"+id, ""); code != http.StatusOK || out["granted"] != true || out["role"] != "admin" {
 		t.Fatalf("the worker: %d %v", code, out)
 	}
-	code, j := do(t, acme, "POST", "/v1/workers/"+id+"/jobs", `{"threadId":"t1","sessionId":"s1","instruction":"hi","config":{}}`)
-	if code != http.StatusAccepted {
-		t.Fatalf("enqueue: %d %v", code, j)
+	j, err := c.Enqueue(id, spec("t1"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	jobID := j["id"].(string)
+	jobID := j.ID
 	waitJob(t, c, jobID)
 
 	for _, tc := range []struct {
@@ -469,7 +469,7 @@ func TestTheAccountAPIServesOnlyItsAccount(t *testing.T) {
 		{"PUT", "/v1/workers/" + id + "/root/instructions.md", "be brief", 204, 404},
 		{"GET", "/v1/workers/" + id + "/files?prefix=root/", "", 200, 404},
 		{"GET", "/v1/workers/" + id + "/files/root/instructions.md", "", 200, 404},
-		{"POST", "/v1/workers/" + id + "/jobs", `{"threadId":"t2","sessionId":"s2","instruction":"hi","config":{}}`, 202, 404},
+		{"POST", "/v1/workers/" + id + "/jobs", `{"threadId":"t2","sessionId":"s2","instruction":"hi","config":{}}`, 404, 404},
 		{"GET", "/v1/jobs/" + jobID, "", 200, 404},
 		{"GET", "/v1/teams/acme/log", "", 200, 404},
 		{"POST", "/v1/teams/acme/log", `{"v":2,"list":"x.y"}`, 400, 400},

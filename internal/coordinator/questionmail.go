@@ -2,6 +2,7 @@ package coordinator
 
 import (
 	"cmp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -38,10 +39,10 @@ func (th *threadRecord) requesterOf(jobID string) string {
 	return ""
 }
 
-// askQuestions decides, for each of th's open questions not yet decided,
-// whether it is emailed or waits in Fount, at rev, and sends each that waits
-// its notice. It reports whether th changed.
-func (c *Coordinator) askQuestions(t *Tree, th *threadRecord, mb *Mailbox, rs *replySettings, s *MailSettings, rev uint64, now time.Time) (bool, error) {
+// askQuestions emails each of th's open questions not yet decided to the
+// owner who asked, at rev, or closes it when they can't be mailed: no one
+// else answers it. It reports whether th changed.
+func (c *Coordinator) askQuestions(t *Tree, th *threadRecord, mb *Mailbox, rs *replySettings, s *MailSettings, mailable []string, rev uint64, now time.Time) (bool, error) {
 	changed := false
 	for i := range th.Entries {
 		q := &th.Entries[i]
@@ -50,33 +51,25 @@ func (c *Coordinator) askQuestions(t *Tree, th *threadRecord, mb *Mailbox, rs *r
 		}
 		if q.Emailed == nil && !q.InFount {
 			changed = true
-			if q.Fetch == "" && answersByMail(th, s, q.AskedOf) {
+			if answersByMail(th, s, mailable, q.AskedOf) {
 				if err := c.emailQuestion(t, th, mb, rs, q, rev, now); err != nil {
 					return false, err
 				}
 			} else {
-				q.InFount = true
+				q.State, q.Rev = questionClosed, rev
 			}
-		}
-		if q.Emailed != nil || len(th.Participants) == 0 {
-			continue
-		}
-		if err := c.problemNotice(t, th.WorkerID, th.ID, noticeQuestion, q.ID, now); err != nil {
-			return false, err
 		}
 	}
 	return changed, nil
 }
 
 // answersByMail says to's reply on th would answer a question there now: the
-// worker isn't paused, and to is a requester on th paired to run by itself
-// with the domain that signs their mail.
-func answersByMail(th *threadRecord, s *MailSettings, to string) bool {
+// worker isn't paused, and to is an owner on th it may mail.
+func answersByMail(th *threadRecord, s *MailSettings, mailable []string, to string) bool {
 	if to == "" || s.Paused || !th.hasParticipant(to) {
 		return false
 	}
-	req := s.requester(to)
-	return req != nil && req.AutoRun && req.DKIMDomain != ""
+	return isOwner(mailable, to)
 }
 
 // emailQuestion emails q to its requester, once, and marks it emailed at
@@ -115,4 +108,18 @@ func questionText(q *threadEntry) string {
 	}
 	b.WriteString("\nReply to this email to answer. Your answer goes back to the email agent.\n")
 	return b.String()
+}
+
+// newestMailFrom is the newest email on th from address, signed by its
+// domain, which an approval email to address answers, or nil. An unsigned
+// one may be anyone's, whose Subject and References the approval email
+// would otherwise carry.
+func (th *threadRecord) newestMailFrom(address string) *mailEntry {
+	for _, e := range slices.Backward(th.Entries) {
+		if e.Kind == entryMail && e.Mail != nil && e.Mail.MessageID != "" && strings.EqualFold(strings.TrimSpace(e.Mail.Sender), address) &&
+			e.Mail.Signed != "" && strings.EqualFold(e.Mail.Signed, domainOf(address)) {
+			return e.Mail
+		}
+	}
+	return nil
 }

@@ -153,7 +153,7 @@ func TestAJobOutOfCreditsWaits(t *testing.T) {
 	if got := r.send.sentTo("dana@example.com", creditsSubject); len(got) != 1 {
 		t.Fatalf("credits notices %v", got)
 	}
-	if got := r.send.sentTo("dana@example.com", "A job failed"); len(got) != 0 {
+	if got := r.send.sentTo("dana@example.com", "Your request to"); len(got) != 0 {
 		t.Fatalf("job_failed notices %v", got)
 	}
 	if w := r.wait(); w == nil || !w.Told || w.Trying != "" {
@@ -242,7 +242,7 @@ func TestAWaitingJobSurvivesARestart(t *testing.T) {
 	if j := waitJob(t, r.c, id); j.State != JobFinished {
 		t.Fatalf("job %+v", j)
 	}
-	th := r.waitStatus(r.w.ID, onlyThread(t, r.threads(r.w.ID)).ID, StatusReview)
+	th := r.waitStatus(r.w.ID, onlyThread(t, r.threads(r.w.ID)).ID, StatusIdle)
 	if hasEvent(th, "job_failed") {
 		t.Fatalf("thread %+v", th.Entries)
 	}
@@ -272,7 +272,7 @@ func TestAJobWaitingThirtyDaysFails(t *testing.T) {
 		}
 	}
 	r.pass()
-	if got := r.send.sentTo("dana@example.com", "A job failed"); len(got) != 1 {
+	if got := r.send.sentTo("dana@example.com", "Your request to"); len(got) != 1 {
 		t.Fatalf("job_failed notices %v", got)
 	}
 }
@@ -317,9 +317,7 @@ func TestAHeldReplyIsApprovedWithoutCredits(t *testing.T) {
 	r.c.mu.Unlock()
 	r.pass()
 	th, _ = r.c.thread(anyDevice, r.w.ID, th.ID)
-	if res := r.approve(th, e, "op_ok", 1); !res.OK {
-		t.Fatalf("approve: %+v", res)
-	}
+	r.release(th, e)
 	r.pass()
 	if d := r.draft(th.ID, e.ID); r.send.count(r.send.delivered, d.MessageID) != 1 {
 		t.Fatalf("not sent: %+v", d)

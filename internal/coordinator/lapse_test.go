@@ -100,9 +100,8 @@ func TestALapsedAccountHoldsMailAndTellsTheOwner(t *testing.T) {
 	}
 	held := r.edge.deliver(mb, email{from: "dana@example.com", to: testWorkerAddr, subject: "During the lapse"})
 	sweep(lapseAt.Add(time.Minute))
-	act := r.ledger(w.ID).Acted[held]
-	if act.Outcome != outcomeHeld || act.Reason != "the account's payment lapsed" {
-		t.Fatalf("the lapsed worker's mail: %+v", act)
+	if act, ok := r.ledger(w.ID).Acted[held]; ok {
+		t.Fatalf("the lapsed worker's mail was acted on: %+v", act)
 	}
 
 	// A week before the hold ends, and once it has.
@@ -148,16 +147,14 @@ func (r *mailRig) teamWorker(team, address string) (Worker, Mailbox) {
 	}
 	mb := newMailbox(r.t, address)
 	r.edge.register(mb)
-	if err := r.c.SetMailbox(w.ID, mb, []Requester{{Address: "Dana@Example.com", DKIMDomain: "example.com", AutoRun: true, PairedBy: "reply"}}); err != nil {
+	if err := r.c.SetMailbox(w.ID, mb); err != nil {
 		r.t.Fatal(err)
 	}
-	if res := r.workerOp(w.ID, "op_auto", "setAutoRun", switchArgs{On: true}); !res.OK {
-		r.t.Fatalf("setAutoRun: %+v", res)
-	}
+	r.c.noteVerifiedEmail("acct_1", "dana@example.com")
 	r.c.mu.Lock()
 	r.c.state.Workers[w.ID].Team = team
 	if r.c.state.Teams[team] == nil {
-		r.c.state.Teams[team] = &Team{ID: team, state: &teamState{}}
+		r.c.state.Teams[team] = &Team{ID: team, state: &teamState{members: []*Member{{ID: "m_dana", Account: "acct_1", Role: RoleAdmin, Devices: []TeamDevice{{}}}}}}
 	}
 	r.c.mu.Unlock()
 	w, _ = r.c.Worker(w.ID)
@@ -213,8 +210,8 @@ func TestATeamLapsePausesAllItsWorkersAndResumes(t *testing.T) {
 	}
 	held := r.edge.deliver(mb1, email{from: "dana@example.com", to: mb1.Address, subject: "While unpaid"})
 	sweep(now.Add(2 * time.Minute))
-	if act := r.ledger(w1.ID).Acted[held]; act.Outcome != outcomeHeld || act.Reason != "the account's payment lapsed" {
-		t.Fatalf("an unpaid team's mail: %+v", act)
+	if act, ok := r.ledger(w1.ID).Acted[held]; ok {
+		t.Fatalf("an unpaid team's mail was acted on: %+v", act)
 	}
 	lapses := 0
 	for _, k := range owner.kinds() {

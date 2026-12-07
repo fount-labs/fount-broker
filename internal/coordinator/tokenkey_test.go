@@ -122,7 +122,7 @@ func newTeamInviteRig(t *testing.T) *teamInviteRig {
 	}
 	r.teamMB = newMailbox(t, "team@fountbox.com")
 	r.edge.register(r.teamMB)
-	if err := r.c.SetMailbox(w.ID, r.teamMB, nil); err != nil {
+	if err := r.c.SetMailbox(w.ID, r.teamMB); err != nil {
 		t.Fatal(err)
 	}
 	r.team, _ = r.c.Worker(w.ID)
