@@ -116,6 +116,37 @@ func TestEachAgentsJobsRunOnItsOwnModel(t *testing.T) {
 	if got := jobModel(t, r, 1); got["modelId"] != "deepseek-v4-1-flash" {
 		t.Fatalf("w2's job ran on %v", got)
 	}
+	// Each job keeps the model it ran on, and its turn says it.
+	for _, c1 := range []struct {
+		w     Worker
+		tid   string
+		model string
+	}{{w1, t1, "glm-5-3"}, {w2, t2, "deepseek-v4-1-flash"}} {
+		th, err := c.thread(anyDevice, c1.w.ID, c1.tid)
+		if err != nil || len(th.Jobs) != 1 {
+			t.Fatalf("thread %+v %v", th, err)
+		}
+		if j, _ := c.Job(th.Jobs[0].ID); j.Model != c1.model {
+			t.Fatalf("the job kept model %q, want %q", j.Model, c1.model)
+		}
+		data, _ := json.Marshal(th.view())
+		var v struct {
+			Entries []map[string]any `json:"entries"`
+		}
+		json.Unmarshal(data, &v)
+		turns := 0
+		for _, e := range v.Entries {
+			if e["kind"] == "agent-turn" {
+				turns++
+				if e["model"] != c1.model {
+					t.Fatalf("the turn says model %v, want %s", e["model"], c1.model)
+				}
+			}
+		}
+		if turns != 1 {
+			t.Fatalf("%d turns in %s", turns, data)
+		}
+	}
 }
 
 // GET /workers/{id}/mail, which the app reads for an agent's settings,

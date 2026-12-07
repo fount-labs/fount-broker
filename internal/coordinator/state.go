@@ -138,6 +138,10 @@ type Job struct {
 	// Steps is what each sandbox the job ran took: the index step, if it ran,
 	// then the agent. It sizes the pool (m4-cloud-runners.md §5.2a).
 	Steps []StepUsage `json:"steps,omitempty"`
+	// Model is the model id the job ran on: its agent's (setModel), or the
+	// default's. Empty until it starts, and for a job whose settings name
+	// none.
+	Model string `json:"model,omitempty"`
 }
 
 // unfinished says j may still run: queued, running or waiting for credits.

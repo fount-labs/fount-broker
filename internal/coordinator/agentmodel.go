@@ -3,6 +3,7 @@ package coordinator
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"time"
 )
 
@@ -157,11 +158,33 @@ func jobConfigOf(t *Tree, config json.RawMessage) (json.RawMessage, error) {
 	return json.Marshal(fields)
 }
 
-// defaultModel is the model id of Config.JobConfig, "" if it names none.
-func (c *Coordinator) defaultModel() string {
-	var config struct {
+// modelIDOf is the model id job settings config name, "" if none.
+func modelIDOf(config json.RawMessage) string {
+	var c struct {
 		ModelID string `json:"modelId"`
 	}
-	_ = json.Unmarshal(c.cfg.JobConfig, &config)
-	return config.ModelID
+	_ = json.Unmarshal(config, &c)
+	return c.ModelID
+}
+
+// noteJobModel keeps the model jobID runs on, on its record.
+func (c *Coordinator) noteJobModel(jobID, model string) {
+	if model == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	j, ok := c.state.Jobs[jobID]
+	if !ok || j.Model == model {
+		return
+	}
+	j.Model = model
+	if err := c.state.Save(c.cfg.StateDir); err != nil {
+		log.Printf("job %s: its model isn't kept: %v", jobID, err)
+	}
+}
+
+// defaultModel is the model id of Config.JobConfig, "" if it names none.
+func (c *Coordinator) defaultModel() string {
+	return modelIDOf(c.cfg.JobConfig)
 }

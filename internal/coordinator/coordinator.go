@@ -724,6 +724,7 @@ func (c *Coordinator) runJob(ctx context.Context, job Job, w Worker, spec JobSpe
 		// The detail names the worker's files, which the volume mustn't hold.
 		return 0, 0, false, errors.New("couldn't prepare the job's folder")
 	}
+	c.noteJobModel(job.ID, modelIDOf(spec.Config))
 	if scope != nil {
 		// The job's own session is the only one it was given.
 		spec.SessionID = scope.session

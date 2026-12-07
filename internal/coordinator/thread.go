@@ -148,6 +148,8 @@ type threadEntry struct {
 	Steps []workStep `json:"steps,omitempty"`
 	// An ended turn's enclave: where its job ran, and the runner's release.
 	Enclave *RunnerEnclave `json:"enclave,omitempty"`
+	// A turn's model: the id its job ran on (Job.Model), once known.
+	Model string `json:"model,omitempty"`
 	// A question's wait, its state in State, its text in Text and the job
 	// that asked it in JobID.
 	WaitID string `json:"waitId,omitempty"`
@@ -345,6 +347,8 @@ func queuedReason(cur jobView) string {
 type jobView struct {
 	State JobState
 	Error string
+	// Model is the model id the job runs on, once it has started.
+	Model string
 	// Queued is why a queued job hasn't started, once the scheduler has
 	// tried it (queuedBusy, queuedWaiting), or queuedCredits.
 	Queued string
@@ -392,6 +396,13 @@ func (th *threadRecord) followJobs(jobs map[string]jobView, left func(jobID stri
 		}
 		rev := th.Revision + 1
 		live := th.liveTurn(j.ID)
+		if cur.State == j.State && cur.State == JobRunning && live != nil && cur.Model != "" && live.Model != cur.Model {
+			// The model a running job's turn runs on, once it started.
+			live.Model, live.Rev = cur.Model, rev
+			th.finish(rev, now)
+			changed = true
+			continue
+		}
 		if cur.State == j.State {
 			// A queued job's turn shows why it waits, once it does.
 			if cur.State != JobQueued || cur.Queued == "" || live != nil && live.Queued == cur.Queued {
@@ -453,11 +464,24 @@ func (th *threadRecord) followJobs(jobs map[string]jobView, left func(jobID stri
 				return changed, err
 			}
 		}
+		th.noteTurnModel(j.ID, cur.Model, rev)
 		j.State, j.Rev = cur.State, rev
 		th.finish(rev, now)
 		changed = true
 	}
 	return changed, nil
+}
+
+// noteTurnModel names model on jobID's turns that don't name it, at rev.
+func (th *threadRecord) noteTurnModel(jobID, model string, rev uint64) {
+	if model == "" {
+		return
+	}
+	for i := range th.Entries {
+		if e := &th.Entries[i]; e.Kind == entryTurn && e.JobID == jobID && e.Model != model {
+			e.Model, e.Rev = model, rev
+		}
+	}
 }
 
 // followJob brings a thread up to its jobs' states, after one changed. A job
@@ -486,7 +510,7 @@ func (c *Coordinator) follow(t *Tree, th *threadRecord) (bool, error) {
 	c.mu.Lock()
 	for _, j := range th.Jobs {
 		if held, ok := c.state.Jobs[j.ID]; ok {
-			jobs[j.ID] = jobView{State: held.State, Error: held.Error}
+			jobs[j.ID] = jobView{State: held.State, Error: held.Error, Model: held.Model}
 			switch held.State {
 			case JobQueued:
 				jobs[j.ID] = jobView{State: held.State, Queued: c.queued[j.ID]}
@@ -622,6 +646,8 @@ type turnView struct {
 	// release the coordinator verified its runner runs. Absent for a turn
 	// that ended before the coordinator kept it.
 	Enclave *RunnerEnclave `json:"enclave,omitempty"`
+	// Model is the model id the turn's job ran on, once known.
+	Model string `json:"model,omitempty"`
 }
 
 type attachmentView struct {
@@ -726,7 +752,7 @@ func (th *threadRecord) display(since uint64) []DisplayEntry {
 		case entryTurn:
 			head.Kind = "agent-turn"
 			v := turnView{
-				entryHead: head, JobID: e.JobID, Steps: e.Steps, Text: e.Text, Live: e.State == turnLive, Queued: e.Queued, Enclave: e.Enclave,
+				entryHead: head, JobID: e.JobID, Steps: e.Steps, Text: e.Text, Live: e.State == turnLive, Queued: e.Queued, Enclave: e.Enclave, Model: e.Model,
 			}
 			if v.Steps == nil {
 				v.Steps = []workStep{}
