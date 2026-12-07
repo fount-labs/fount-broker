@@ -35,8 +35,6 @@ const (
 	mailLedgerPath   = prefixMailRecord + "ledger.json"
 	mailPendingPath  = prefixMailRecord + "pending.json"
 	mailHandlesPath  = prefixMailRecord + "handles.json"
-	// heldMailDir holds held mail's folders, by thread (mailFolderPath).
-	heldMailDir = prefixMailRecord + "held/"
 )
 
 // ErrNoMailbox is a worker with no address yet.
@@ -167,6 +165,9 @@ type MailSettings struct {
 	Paused      bool   `json:"paused"`
 	PausedRev   uint64 `json:"pausedRevision"`
 	PauseUnsent bool   `json:"pauseUnsent,omitempty"`
+	// OwnersOnly says what the tree kept from before owners were worked out
+	// is dropped (oldmail.go).
+	OwnersOnly bool `json:"ownersOnly,omitempty"`
 }
 
 func readJSON[T any](t *Tree, path string, v *T) (bool, error) {

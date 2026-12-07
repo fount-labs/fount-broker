@@ -45,7 +45,6 @@ const exportFormat = 1
 // first match wins.
 var exportMove = []struct{ from, to string }{
 	{prefixRoot, "files/"},
-	{heldMailDir, "mail/held/"},
 	{sendsDir, "mail/sent/"},
 	{prefixFount, "sessions/"},
 	{prefixJobs, "jobs/"},

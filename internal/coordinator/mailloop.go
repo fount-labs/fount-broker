@@ -529,6 +529,9 @@ func (c *Coordinator) prepareMail(w Worker) (map[string]bool, error) {
 	if err == nil && legacy {
 		err = c.sealMailbox(w.ID)
 	}
+	if err == nil {
+		err = c.dropOldMail(w.ID)
+	}
 	return acted, err
 }
 
