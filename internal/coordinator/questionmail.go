@@ -38,10 +38,10 @@ func (th *threadRecord) requesterOf(jobID string) string {
 	return ""
 }
 
-// askQuestions decides, for each of th's open questions not yet decided,
-// whether it is emailed or waits in Fount, at rev, and sends each that waits
-// its notice. It reports whether th changed.
-func (c *Coordinator) askQuestions(t *Tree, th *threadRecord, mb *Mailbox, rs *replySettings, s *MailSettings, rev uint64, now time.Time) (bool, error) {
+// askQuestions emails each of th's open questions not yet decided to the
+// owner who asked, at rev, or closes it when they can't be mailed: no one
+// else answers it. It reports whether th changed.
+func (c *Coordinator) askQuestions(t *Tree, th *threadRecord, mb *Mailbox, rs *replySettings, s *MailSettings, mailable []string, rev uint64, now time.Time) (bool, error) {
 	changed := false
 	for i := range th.Entries {
 		q := &th.Entries[i]
@@ -50,31 +50,28 @@ func (c *Coordinator) askQuestions(t *Tree, th *threadRecord, mb *Mailbox, rs *r
 		}
 		if q.Emailed == nil && !q.InFount {
 			changed = true
-			if q.Fetch == "" && answersByMail(th, s, q.AskedOf) {
+			switch {
+			case q.Fetch != "":
+				q.InFount = true
+			case answersByMail(th, s, mailable, q.AskedOf):
 				if err := c.emailQuestion(t, th, mb, rs, q, rev, now); err != nil {
 					return false, err
 				}
-			} else {
-				q.InFount = true
+			default:
+				q.State, q.Rev = questionClosed, rev
 			}
-		}
-		if q.Emailed != nil || len(th.Participants) == 0 {
-			continue
-		}
-		if err := c.problemNotice(t, th.WorkerID, th.ID, noticeQuestion, q.ID, now); err != nil {
-			return false, err
 		}
 	}
 	return changed, nil
 }
 
 // answersByMail says to's reply on th would answer a question there now: the
-// worker isn't paused, and to is an owner on th the edge has taken.
-func answersByMail(th *threadRecord, s *MailSettings, to string) bool {
+// worker isn't paused, and to is an owner on th it may mail.
+func answersByMail(th *threadRecord, s *MailSettings, mailable []string, to string) bool {
 	if to == "" || s.Paused || !th.hasParticipant(to) {
 		return false
 	}
-	return isOwner(s.EdgeOwners, to)
+	return isOwner(mailable, to)
 }
 
 // emailQuestion emails q to its requester, once, and marks it emailed at

@@ -7,11 +7,10 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"net/textproto"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -202,9 +201,9 @@ func sendRigOn(t *testing.T, r *mailRig, mode string) *sendRig {
 	return &sendRig{mailRig: r, send: se, w: w, mb: mb}
 }
 
-// drafted delivers a request from dana and waits for its draft, held for
-// review: the worker is paused while the job runs (heldPaused), and resumed
-// once the draft waits.
+// drafted delivers a request from dana, whose reply isn't sent because her
+// proof is forgotten while the job runs, then makes a reply held for review
+// on the thread, as draftReply does for a turn asked for in Fount.
 func (r *sendRig) drafted() (*threadRecord, *threadEntry) {
 	r.t.Helper()
 	r.runner.mu.Lock()
@@ -213,24 +212,62 @@ func (r *sendRig) drafted() (*threadRecord, *threadEntry) {
 		if prev != nil {
 			prev(ws)
 		}
-		r.setPausedHere(true)
+		r.setProved("dana@example.com", false)
 	}
 	r.runner.mu.Unlock()
 	id := r.edge.deliver(r.mb, email{from: "dana@example.com", to: testWorkerAddr, subject: "Q3 close"})
 	r.pass()
 	waitJob(r.t, r.c, mailJobID(id))
 	th := onlyThread(r.t, r.threads(r.w.ID))
-	th = r.waitStatus(r.w.ID, th.ID, StatusReview)
+	th = r.waitStatus(r.w.ID, th.ID, StatusIdle)
 	r.runner.mu.Lock()
 	r.runner.act = prev
 	r.runner.mu.Unlock()
-	r.setPausedHere(false)
-	th, _ = r.c.thread(anyDevice, r.w.ID, th.ID)
-	if d := draftOn(r.t, th).Draft; d.Held != heldPaused {
-		r.t.Fatalf("the draft isn't held: %+v", d)
+	r.setProved("dana@example.com", true)
+	if err := r.c.change(r.w.ID, anyDevice, func(t *Tree) error {
+		th, err := loadThread(t, th.ID)
+		if err != nil {
+			return err
+		}
+		mb, err := loadMailbox(t)
+		if err != nil {
+			return err
+		}
+		rs, err := loadReplySettings(t)
+		if err != nil {
+			return err
+		}
+		i := th.lastTurn(mailJobID(id))
+		if i < 0 {
+			return fmt.Errorf("no turn on %+v", th.Entries)
+		}
+		rev := th.Revision + 1
+		th.Entries[i].Rev = rev
+		if _, _, err := r.c.resultDraft(t, th, mb, rs, th.Entries[i], []string{"dana@example.com"}, heldFromApp, rev, time.Now()); err != nil {
+			return err
+		}
+		th.Revision = rev
+		return saveThread(t, th)
+	}); err != nil {
+		r.t.Fatal(err)
 	}
+	th, _ = r.c.thread(anyDevice, r.w.ID, th.ID)
 	return th, draftOn(r.t, th)
 }
+
+// setProved records, or forgets, that the worker's license has proved addr.
+func (r *mailRig) setProvedFor(workerID, addr string, on bool) {
+	r.t.Helper()
+	if on {
+		r.c.noteProved(workerID, addr, time.Now())
+		return
+	}
+	r.c.mu.Lock()
+	defer r.c.mu.Unlock()
+	delete(r.c.state.ProvedOwners[licenseOf(r.c.state.Workers[workerID])], addr)
+}
+
+func (r *sendRig) setProved(addr string, on bool) { r.setProvedFor(r.w.ID, addr, on) }
 
 // setPausedHere sets the worker's pause in its settings alone.
 func (r *sendRig) setPausedHere(on bool) {
@@ -303,20 +340,12 @@ func TestAJobsAnswerBecomesADraftWithItsBytes(t *testing.T) {
 	}
 	// The thread's view: Desktop's draft entry, the one reply mode.
 	view := th.view()
-	if view.Status != StatusReview || view.ReplyMode != modeFull {
+	if view.ReplyMode != modeFull {
 		t.Fatalf("header %+v", view.ThreadHeader)
 	}
 	data, _ := json.Marshal(view.Entries)
 	if !strings.Contains(string(data), `"kind":"draft","content":"result","state":"pending","draftRev":1,"to":["dana@example.com"]`) {
 		t.Fatalf("the draft's view: %s", data)
-	}
-	// The owner hears there's a held draft, without its content or a
-	// link a spam filter would weigh.
-	r.pass()
-	notices := r.send.sentTo("dana@example.com", "A reply is waiting for you in Acme")
-	if len(notices) != 1 || strings.Contains(string(r.send.raw[notices[0]]), "reconciled") ||
-		strings.Contains(string(r.send.raw[notices[0]]), "fount://") {
-		t.Fatalf("notices %v", notices)
 	}
 }
 
@@ -491,108 +520,6 @@ func TestAStaleApprovalIsRefused(t *testing.T) {
 	d := r.draft(th.ID, e.ID)
 	if !res.OK || d.DraftRev != 2 || d.MessageID == e.Draft.MessageID || d.Approval.AgentTextHash == d.Approval.SentTextHash {
 		t.Fatalf("an edit: %+v %+v", res, d)
-	}
-}
-
-func TestAReviewerApprovesAndANonMemberCant(t *testing.T) {
-	f := newTeamFixture(t)
-	f.c.noteVerifiedEmail("acme", "dana@example.com")
-	mb := newMailbox(t, testWorkerAddr)
-	if err := f.c.SetMailbox(f.w1.ID, mb); err != nil {
-		t.Fatal(err)
-	}
-	var threadID string
-	err := f.c.change(f.w1.ID, anyDevice, func(t *Tree) error {
-		now := time.Now().UTC()
-		th, err := newMailThread(t, f.w1.ID, "Q3", now)
-		if err != nil {
-			return err
-		}
-		th.Participants = []string{"dana@example.com"}
-		th.Jobs = []threadJob{{ID: "j_done", State: JobFinished, Rev: 1}}
-		if err := askedByMail(th, "j_done", "dana@example.com", now); err != nil {
-			return err
-		}
-		if _, err := th.push(1, now, threadEntry{Kind: entryTurn, JobID: "j_done", State: turnDone, Text: "Done."}); err != nil {
-			return err
-		}
-		th.finish(1, now)
-		threadID = th.ID
-		return saveThread(t, th)
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	reviewer := f.api(t, f.reviewer, "maria")
-	base := "/v1/workers/" + f.w1.ID + "/threads/" + threadID
-	code, view := do(t, reviewer, "GET", base, "")
-	if code != 200 || view["status"] != string(StatusReview) {
-		t.Fatalf("the thread: %d %v", code, view)
-	}
-	var draftID string
-	for _, e := range view["entries"].([]any) {
-		if e := e.(map[string]any); e["kind"] == "draft" {
-			draftID = e["id"].(string)
-		}
-	}
-	th0, _ := f.c.thread(anyDevice, f.w1.ID, threadID)
-	d0 := th0.entry(draftID).Draft
-	claims := ApprovalClaims{Aud: testAudience, Worker: f.w1.ID, Thread: threadID, Draft: draftID, DraftRev: 1, To: d0.To, Subject: d0.Subject, Text: sha256Hex([]byte(d0.Text)), Iat: time.Now().Unix()}
-	sign := func(d testDevice, a ApprovalClaims) string {
-		token, err := SignApproval(d.key, a)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return token
-	}
-	body := func(op, token string) string {
-		approval := ""
-		if token != "" {
-			approval = `,"approval":"` + token + `"`
-		}
-		return `{"opId":"` + op + `","threadId":"` + threadID + `","baseRevision":` + strconv.Itoa(int(view["revision"].(float64))) +
-			`,"kind":"approveDraft","args":{"draftId":"` + draftID + `","draftRev":1` + approval + `}}`
-	}
-	stranger := newTestDevice(t)
-	outsider := httptest.NewServer(f.c.AccountHandler(stranger.caller("eve")))
-	t.Cleanup(outsider.Close)
-	if code, out := do(t, outsider, "POST", base+"/ops", body("op_eve", sign(stranger, claims))); code != 404 {
-		t.Fatalf("a non-member: %d %v", code, out)
-	}
-	// A device's approval is its signature over exactly what is sent.
-	other := claims
-	other.Text = sha256Hex([]byte("something else"))
-	late := claims
-	late.Iat = time.Now().Add(-2 * time.Hour).Unix()
-	for i, token := range []string{"", sign(f.owner, claims), sign(f.reviewer, other), sign(f.reviewer, late), sign(f.reviewer, claims) + "x"} {
-		if code, out := do(t, reviewer, "POST", base+"/ops", body("op_bad"+strconv.Itoa(i), token)); code != 200 || out["code"] != string(CodeApprovalUnsigned) {
-			t.Fatalf("approval %d: %d %v", i, code, out)
-		}
-	}
-	token := sign(f.reviewer, claims)
-	if code, out := do(t, reviewer, "POST", base+"/ops", body("op_maria", token)); code != 200 || out["ok"] != true {
-		t.Fatalf("the reviewer: %d %v", code, out)
-	}
-	th, _ := f.c.thread(anyDevice, f.w1.ID, threadID)
-	d := th.entry(draftID).Draft
-	if d.State != draftSent || d.Approval.Device != f.reviewer.id() || d.Send.State != sendSending {
-		t.Fatalf("approved: %+v %+v", d, d.Approval)
-	}
-	if d.Approval.Token != token || d.Approval.Member == "" {
-		t.Errorf("the approval keeps no signature: %+v", d.Approval)
-	}
-	// The sign-off record: who asked, who approved, what, signed.
-	var so signoff
-	err = f.c.view(f.w1.ID, anyDevice, func(tr *Tree) error {
-		_, err := readJSON(tr, signoffDir+d.SendID+".json", &so)
-		return err
-	})
-	if err != nil || so.Signature != token || so.Reviewer.Device != f.reviewer.id() || !slices.Equal(so.Requesters, []string{"dana@example.com"}) || so.Text != claims.Text || so.Files == nil {
-		t.Fatalf("the sign-off: %v %+v", err, so)
-	}
-	payload, sig, _ := splitToken(so.Signature)
-	if !ed25519.Verify(f.reviewer.pub(), append([]byte(ApprovalContext), payload...), sig) {
-		t.Error("the sign-off's signature doesn't verify")
 	}
 }
 

@@ -226,9 +226,9 @@ func (a approveArgs) applyDraft(c *Coordinator, t *Tree, th *threadRecord, devic
 	if err != nil {
 		return nil, effects{}, err
 	}
-	owners := c.ownersOf(th.WorkerID, mb.Address)
+	mailable := c.mailableOwners(th.WorkerID, mb.Address)
 	for _, to := range d.To {
-		if !isOwner(owners, to) {
+		if !isOwner(mailable, to) {
 			return nil, effects{}, refusal{code: CodeRecipientNotAllowed, detail: map[string]string{"address": to}}
 		}
 	}
@@ -441,7 +441,7 @@ func (a draftReplyArgs) applyDraft(c *Coordinator, t *Tree, th *threadRecord, de
 	if err != nil {
 		return nil, effects{}, err
 	}
-	to := th.replyRecipients(c.ownersOf(th.WorkerID, mb.Address))
+	to := th.replyRecipients(c.mailableOwners(th.WorkerID, mb.Address))
 	if len(to) == 0 {
 		return nil, effects{}, refusal{code: CodeNoRequesters}
 	}

@@ -105,9 +105,6 @@ func TestANotesTurnDraftsNoEmailUntilAsked(t *testing.T) {
 		t.Fatalf("the turn after: %+v", v)
 	}
 	tree := mustTree(t, r.c, r.w.ID)
-	if tree.Has(sendPath(r.c.sendID(r.w.ID, sendKindNotice, noticeDraft, e.ID, "1"))) {
-		t.Fatal("the owner was told about a reply drafted in Fount")
-	}
 	if r2, _ := loadSend(tree, d.SendID); r2 == nil || r2.State != sendDraft {
 		t.Fatalf("the reply's record %+v", r2)
 	}

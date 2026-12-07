@@ -677,11 +677,11 @@ func (c *Coordinator) withReply(t *Tree, th *threadRecord) error {
 	if err != nil {
 		return err
 	}
-	owners, err := c.treeOwners(t, th.WorkerID)
+	mailable, err := c.treeMailable(t, th.WorkerID)
 	if err != nil {
 		return err
 	}
-	th.recipients = th.replyRecipients(owners)
+	th.recipients = th.replyRecipients(mailable)
 	return nil
 }
 

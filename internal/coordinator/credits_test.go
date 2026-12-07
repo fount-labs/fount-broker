@@ -153,7 +153,7 @@ func TestAJobOutOfCreditsWaits(t *testing.T) {
 	if got := r.send.sentTo("dana@example.com", creditsSubject); len(got) != 1 {
 		t.Fatalf("credits notices %v", got)
 	}
-	if got := r.send.sentTo("dana@example.com", "A job failed"); len(got) != 0 {
+	if got := r.send.sentTo("dana@example.com", "Your request to"); len(got) != 0 {
 		t.Fatalf("job_failed notices %v", got)
 	}
 	if w := r.wait(); w == nil || !w.Told || w.Trying != "" {
@@ -272,7 +272,7 @@ func TestAJobWaitingThirtyDaysFails(t *testing.T) {
 		}
 	}
 	r.pass()
-	if got := r.send.sentTo("dana@example.com", "A job failed"); len(got) != 1 {
+	if got := r.send.sentTo("dana@example.com", "Your request to"); len(got) != 1 {
 		t.Fatalf("job_failed notices %v", got)
 	}
 }

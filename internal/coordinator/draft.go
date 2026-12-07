@@ -232,10 +232,10 @@ func (th *threadRecord) replyTo(d *draftEntry, domain string) {
 }
 
 // afterFollow is what the coordinator does once a thread is up to its jobs:
-// keep its reply mode, make a draft of each turn a requester's email asked for
-// that ended with an answer, and tell the owner of a failed job. A turn asked
-// for in Fount drafts nothing: draftReply makes its email on request. It changes th at one new revision, or
-// not at all.
+// send the reply to each turn an owner's email asked for that ended with an
+// answer, email its questions, and tell the thread's owners of a failed job.
+// A turn asked for in Fount sends nothing: draftReply makes its email on
+// request. It changes th at one new revision, or not at all.
 func (c *Coordinator) afterFollow(t *Tree, th *threadRecord, now time.Time) (bool, error) {
 	if len(th.Participants) == 0 && !slices.ContainsFunc(th.Jobs, func(j threadJob) bool { return j.State == JobFailed }) {
 		return false, nil
@@ -255,13 +255,14 @@ func (c *Coordinator) afterFollow(t *Tree, th *threadRecord, now time.Time) (boo
 	if err != nil {
 		return false, err
 	}
+	mailable := c.mailableOwners(th.WorkerID, mb.Address)
 	rev, changed := th.Revision+1, false
 	for i := 0; i < len(th.Entries); i++ {
 		e := th.Entries[i]
 		if !th.answered(e) || th.requesterOf(e.JobID) == "" || th.draftFor(e.JobID) != nil {
 			continue
 		}
-		made, err := c.makeDraft(t, th, mb, rs, s, e, rev, now)
+		made, err := c.makeDraft(t, th, mb, rs, mailable, e, rev, now)
 		if err != nil {
 			return false, err
 		}
@@ -269,12 +270,12 @@ func (c *Coordinator) afterFollow(t *Tree, th *threadRecord, now time.Time) (boo
 	}
 	for _, j := range th.Jobs {
 		if j.State == JobFailed {
-			if err := c.problemNotice(t, th.WorkerID, th.ID, noticeJobFailed, j.ID, now); err != nil {
+			if err := c.threadNotice(t, th, mb, rs, mailable, noticeJobFailed, j.ID, now); err != nil {
 				return false, err
 			}
 		}
 	}
-	asked, err := c.askQuestions(t, th, mb, rs, s, rev, now)
+	asked, err := c.askQuestions(t, th, mb, rs, s, mailable, rev, now)
 	if err != nil {
 		return false, err
 	}
@@ -305,24 +306,24 @@ func (th *threadRecord) answered(e threadEntry) bool {
 }
 
 // replyRecipients is who a reply on th goes to: its participants who are
-// still owners.
-func (th *threadRecord) replyRecipients(owners []string) []string {
+// still owners the worker may email (mailableOwners).
+func (th *threadRecord) replyRecipients(mailable []string) []string {
 	var to []string
 	for _, p := range th.Participants {
-		if isOwner(owners, p) {
+		if isOwner(mailable, p) {
 			to = append(to, strings.ToLower(p))
 		}
 	}
 	return to
 }
 
-// makeDraft makes the draft of a turn's answer, and its notice.
-func (c *Coordinator) makeDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *replySettings, s *MailSettings, turn threadEntry, rev uint64, now time.Time) (bool, error) {
-	to := th.replyRecipients(c.ownersOf(th.WorkerID, mb.Address))
+// makeDraft makes the reply to a turn's answer and sends it as the agent.
+func (c *Coordinator) makeDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *replySettings, mailable []string, turn threadEntry, rev uint64, now time.Time) (bool, error) {
+	to := th.replyRecipients(mailable)
 	if len(to) == 0 {
 		return false, nil
 	}
-	id, d, err := c.resultDraft(t, th, mb, rs, turn, to, holdReason(t, s, turn.JobID, to), rev, now)
+	id, d, err := c.resultDraft(t, th, mb, rs, turn, to, "", rev, now)
 	if isRefusal(err) || errors.Is(err, ErrInvalid) {
 		// No email can be made of it: the turn's answer stays on the
 		// thread, and the thread says why there's no draft.
@@ -331,10 +332,10 @@ func (c *Coordinator) makeDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *repl
 	if err != nil {
 		return false, err
 	}
-	if d.ByAgent {
-		return true, c.agentSend(t, th, th.entry(id), rev, now)
+	if !d.ByAgent {
+		return false, fmt.Errorf("the reply to job %s isn't the agent's", turn.JobID)
 	}
-	return true, c.draftNotice(t, th, mb, rs, id, d, now)
+	return true, c.agentSend(t, th, th.entry(id), rev, now)
 }
 
 // resultDraft puts the draft of a turn's answer to to on th at rev, with its
@@ -395,32 +396,9 @@ func (c *Coordinator) resultDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *re
 	return id, d, nil
 }
 
-// Why a reply waits for a reviewer in Fount (permissions.md §5, "When a reply
-// is held").
-const (
-	// heldUnscoped: the job was given more than its thread and the
-	// worker's Files, as a job that started before the setting was.
-	heldUnscoped = "unscoped"
-	// heldFromApp: the turn was asked for in Fount and its reply drafted
-	// there on request (draftReply), so whoever asked reviews it there.
-	heldFromApp = "from_app"
-	heldPaused  = "paused"
-	// heldRecipient: a recipient isn't a requester whose mail runs by
-	// itself, or the edge hasn't taken the requester list yet.
-	heldRecipient = "recipient"
-)
-
-// holdReason is why the reply to to of jobID, a job a requester's email
-// asked for, waits for a reviewer, or "".
-func holdReason(t *Tree, s *MailSettings, jobID string, to []string) string {
-	switch {
-	case !ranScoped(t, jobID):
-		return heldUnscoped
-	case s.Paused:
-		return heldPaused
-	}
-	return ""
-}
+// heldFromApp: the turn was asked for in Fount and its reply drafted there
+// on request (draftReply), so whoever asked reviews it there.
+const heldFromApp = "from_app"
 
 // agentSend sends e's draft as the agent, with no person's approval: its
 // record is marked as the agent's, which its seal binds.
@@ -582,14 +560,11 @@ func binding(to, paths []string, files []outFile, hash string) string {
 	return sha256Hex([]byte(b.String()))
 }
 
-// The notices (decisions 8 and 10). Each is a journal record sent at once to
-// every reviewer (reviewers.go), without content, with an id from what it is
-// about and to whom, so each goes once.
+// The notices: emails to a thread's owners the worker may mail
+// (mailableOwners) about something on it, without content, each with an id
+// from what it is about and to whom, so each goes once.
 const (
-	noticeDraft     = "draft_ready"
-	noticeQuestion  = "question_waiting"
 	noticeJobFailed = "job_failed"
-	noticeHeld      = "mail_held"
 	noticeBounced   = "send_failed"
 	// noticeUnread and noticeRestored tell an owner their email wasn't run
 	// (notRunNotice).
@@ -598,10 +573,7 @@ const (
 )
 
 var noticeText = map[string][2]string{
-	noticeDraft:     {"A reply is waiting for you in %s", "A reply in %s is waiting for review. Nothing is sent until someone approves it in Fount."},
-	noticeQuestion:  {"A question is waiting in %s", "A job in %s asked a question. It waits until someone answers it in Fount."},
-	noticeJobFailed: {"A job failed in %s", "A job failed in %s. Nothing was sent."},
-	noticeHeld:      {"An email is waiting in %s", "An email to %s is held until someone decides what to do with it."},
+	noticeJobFailed: {"Your request to %s failed", "%s couldn't finish your request, and nothing was changed. Please send it again."},
 	noticeBounced:   {"An email from %s wasn't delivered", "An email from %s didn't reach everyone it was for."},
 	noticeUnread:    {"Your email to %s wasn't worked on", "%s couldn't read your email, so nothing was done with it. Please send it again."},
 	noticeRestored:  {"Your email to %s wasn't worked on", "Fount was restored from a backup, and %s may have worked on your email before, so it wasn't run again. Send it again if nothing came of it."},
@@ -628,9 +600,7 @@ func (c *Coordinator) notRunNotice(t *Tree, th *threadRecord, mb *Mailbox, e *ma
 	return c.sendNoticeTo(t, th, mb, rs, id, parts, kind, e.Sender, now)
 }
 
-// problemNotice tells every reviewer about kind on a thread, once per ref.
-// The owner's notice keeps the id it had before others got one. A worker
-// with no owner still tells its members.
+// problemNotice is threadNotice on the thread threadID of workerID.
 func (c *Coordinator) problemNotice(t *Tree, workerID, threadID, kind, ref string, now time.Time) error {
 	rs, err := loadReplySettings(t)
 	if err != nil {
@@ -650,12 +620,15 @@ func (c *Coordinator) problemNotice(t *Tree, workerID, threadID, kind, ref strin
 	if err != nil {
 		return err
 	}
-	for _, to := range c.reviewers(workerID, mb) {
-		parts := []string{sendKindNotice, kind, ref}
-		if !strings.EqualFold(to, rs.Owner) {
-			parts = append(parts, to)
-		}
-		id := c.sendID(workerID, parts...)
+	return c.threadNotice(t, th, mb, rs, c.mailableOwners(workerID, mb.Address), kind, ref, now)
+}
+
+// threadNotice tells th's owners the worker may mail about kind on it, once
+// per ref and owner.
+func (c *Coordinator) threadNotice(t *Tree, th *threadRecord, mb *Mailbox, rs *replySettings, mailable []string, kind, ref string, now time.Time) error {
+	for _, to := range th.replyRecipients(mailable) {
+		parts := []string{sendKindNotice, kind, ref, to}
+		id := c.sendID(th.WorkerID, parts...)
 		if t.Has(sendPath(id)) {
 			continue
 		}
@@ -668,7 +641,7 @@ func (c *Coordinator) problemNotice(t *Tree, workerID, threadID, kind, ref strin
 
 func (c *Coordinator) sendNoticeTo(t *Tree, th *threadRecord, mb *Mailbox, rs *replySettings, id string, parts []string, kind, to string, now time.Time) error {
 	words, firm := noticeText[kind], rs.firm(mb)
-	text := fmt.Sprintf(words[1], firm) + "\n\nOpen Fount to see it.\n"
+	text := fmt.Sprintf(words[1], firm) + "\n"
 	r := &sendRecord{ID: id, Kind: sendKindNotice, ThreadID: th.ID, Attempt: 1, State: sendSending, To: []string{to}}
 	raw, err := c.buildOut(t, th, mb, r, parts, fmt.Sprintf(words[0], firm), "", nil, text, nil, now)
 	if err != nil {
@@ -676,27 +649,6 @@ func (c *Coordinator) sendNoticeTo(t *Tree, th *threadRecord, mb *Mailbox, rs *r
 	}
 	_, err = c.stageSend(t, th.WorkerID, r, raw)
 	return err
-}
-
-// draftNotice tells every reviewer a held draft is waiting (decision 27),
-// each once per draft_rev, without its content: a held reply is approved in
-// Fount only (permissions.md §5, decided 2026-12-02), so there's no approval
-// email. The reviewers are reviewers().
-func (c *Coordinator) draftNotice(t *Tree, th *threadRecord, mb *Mailbox, rs *replySettings, draftID string, d *draftEntry, now time.Time) error {
-	for _, to := range c.reviewers(th.WorkerID, mb) {
-		parts := []string{sendKindNotice, noticeDraft, draftID, fmt.Sprint(d.DraftRev)}
-		if to != rs.Owner {
-			parts = append(parts, to)
-		}
-		id := c.sendID(th.WorkerID, parts...)
-		if t.Has(sendPath(id)) {
-			continue
-		}
-		if err := c.sendNoticeTo(t, th, mb, rs, id, parts, noticeDraft, to, now); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // The display form: Desktop's Draft, Approval and MailOut entries (view.rs).

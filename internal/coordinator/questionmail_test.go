@@ -149,27 +149,29 @@ func TestAQuestionIsEmailedOnlyWhenAReplyWouldAnswerIt(t *testing.T) {
 		}
 		return s
 	}
-	if !answersByMail(th, settings(nil), "Dana@Example.com") {
+	if !answersByMail(th, settings(nil), []string{dana}, "Dana@Example.com") {
 		t.Fatal("an owner isn't emailed")
 	}
 	for why, c := range map[string]struct {
-		th *threadRecord
-		s  *MailSettings
-		to string
+		th       *threadRecord
+		s        *MailSettings
+		mailable []string
+		to       string
 	}{
-		"paused":                {th, settings(func(s *MailSettings) { s.Paused = true }), dana},
-		"work started in Fount": {th, settings(nil), ""},
-		"not an owner":          {th, settings(func(s *MailSettings) { s.EdgeOwners = nil }), dana},
-		"not on the thread":     {&threadRecord{}, settings(nil), dana},
+		"paused":                {th, settings(func(s *MailSettings) { s.Paused = true }), []string{dana}, dana},
+		"work started in Fount": {th, settings(nil), []string{dana}, ""},
+		"not on the thread":     {&threadRecord{}, settings(nil), []string{dana}, dana},
+		"not mailable":          {th, settings(nil), nil, dana},
 	} {
-		if answersByMail(c.th, c.s, c.to) {
+		if answersByMail(c.th, c.s, c.mailable, c.to) {
 			t.Errorf("%s: emailed", why)
 		}
 	}
 }
 
-// A paused worker's question waits in Fount, and stays there once resumed.
-func TestAPausedWorkersQuestionWaitsInFount(t *testing.T) {
+// A paused worker's question can't be emailed, so it closes: no one else
+// answers it, and resuming doesn't send it.
+func TestAPausedWorkersQuestionCloses(t *testing.T) {
 	r := newTeamMailRig(t, modeFull)
 	r.runner.events = eventsWith(goodSummary)
 	started, gate := make(chan struct{}, 1), make(chan struct{})
@@ -185,8 +187,7 @@ func TestAPausedWorkersQuestionWaitsInFount(t *testing.T) {
 	}
 	close(gate)
 	waitJob(t, r.c, mailJobID(id))
-	th := r.waitStatus(r.w.ID, onlyThread(t, r.threads(r.w.ID)).ID, StatusWaiting)
-	r.pass()
+	th := r.waitStatus(r.w.ID, onlyThread(t, r.threads(r.w.ID)).ID, StatusIdle)
 	if res := r.workerOp(r.w.ID, "op_resume", "setPaused", switchArgs{On: false, BaseRevision: r.settings(r.w.ID).PausedRev}); !res.OK {
 		t.Fatalf("resume: %+v", res)
 	}
@@ -194,11 +195,8 @@ func TestAPausedWorkersQuestionWaitsInFount(t *testing.T) {
 	if got := r.send.questionsTo("dana@example.com"); len(got) != 0 {
 		t.Fatalf("a paused worker's question was emailed: %v", got)
 	}
-	if got := r.send.sentTo("dana@example.com", "A question is waiting"); len(got) != 1 {
-		t.Fatalf("the question notice: %v", got)
-	}
 	th, _ = r.c.thread(anyDevice, r.w.ID, th.ID)
-	if q := questionsOn(th)[0]; q.Emailed != nil || !q.InFount {
+	if q := questionsOn(th)[0]; q.Emailed != nil || q.State != questionClosed {
 		t.Fatalf("the question %+v", q)
 	}
 }

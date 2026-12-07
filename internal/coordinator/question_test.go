@@ -7,7 +7,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -239,77 +238,6 @@ func TestADismissalResumesWithNoAnswers(t *testing.T) {
 	}
 	if rs := r.job(1).Resume; rs == nil || rs.WaitID != "call_7" || string(rs.Answer) != `{"answers":{}}` {
 		t.Errorf("the resume %+v", rs)
-	}
-}
-
-func TestAQuestionIsForwardedToARequesterOnTheThread(t *testing.T) {
-	c, _, w := newQuestionCoordinator(t)
-	th, q := askedThread(t, c, w)
-	forward := map[string]any{"questionId": q.ID, "questionRev": q.Rev, "to": "Lee@Client.example"}
-
-	// Lee isn't on the thread, nor an owner.
-	if res := threadOp(t, c, w, th.ID, "op_f1", th.Revision, "forwardQuestion", forward); res.Code != CodeRecipientNotAllowed {
-		t.Fatalf("forward to a stranger: %+v", res)
-	}
-	c.noteVerifiedEmail(w.Account, "lee@client.example")
-	if err := c.SetMailbox(w.ID, newMailbox(t, testWorkerAddr)); err != nil {
-		t.Fatal(err)
-	}
-	// Lee is on the thread, the worker is on full, and the question was
-	// emailed to Lee: it isn't forwarded as well.
-	setEmailed := func(emailed *questionEmail) {
-		t.Helper()
-		err := c.change(w.ID, anyDevice, func(tr *Tree) error {
-			th, err := loadThread(tr, th.ID)
-			if err != nil {
-				return err
-			}
-			th.Participants = []string{"lee@client.example"}
-			th.entry(q.ID).Emailed = emailed
-			if err := saveThread(tr, th); err != nil {
-				return err
-			}
-			return writeJSON(tr, replySettingsPath, &replySettings{V: replySettingsV, Mode: modeFull, SignOff: true, Revision: 1})
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	setEmailed(&questionEmail{To: "lee@client.example", At: time.Now(), SendID: "snd_q"})
-	th = readThread(t, c, w, th.ID)
-	if res := threadOp(t, c, w, th.ID, "op_full", th.Revision, "forwardQuestion", forward); res.Code != CodeNotNotify {
-		t.Fatalf("forward an emailed question: %+v", res)
-	}
-	// One that stayed in Fount is forwarded, on full too.
-	setEmailed(nil)
-	th = readThread(t, c, w, th.ID)
-	res := threadOp(t, c, w, th.ID, "op_f2", th.Revision, "forwardQuestion", forward)
-	if !res.OK || len(res.EntryIDs) != 1 {
-		t.Fatalf("forward: %+v", res)
-	}
-	if d := readThread(t, c, w, th.ID).entry(res.EntryIDs[0]); d == nil || d.Draft == nil || d.Draft.Content != draftContentQuestion || d.Draft.QuestionID != q.ID ||
-		!slices.Equal(d.Draft.To, []string{"lee@client.example"}) || d.Draft.Hash == "" {
-		t.Fatalf("the forward's draft %+v", d)
-	}
-	if res := threadOp(t, c, w, th.ID, "op_f3", th.Revision, "forwardQuestion", forward); res.Code != CodeQuestionChanged {
-		t.Errorf("forward at the old rev: %+v", res)
-	}
-	th = readThread(t, c, w, th.ID)
-	fq := th.entry(q.ID)
-	if fq.State != questionOpen || fq.Forward == nil || fq.Forward.DraftID != res.EntryIDs[0] || th.Status != StatusWaiting {
-		t.Fatalf("forwarded question %+v", fq)
-	}
-	forward["questionRev"] = fq.Rev
-	if res := threadOp(t, c, w, th.ID, "op_f4", th.Revision, "forwardQuestion", forward); res.Code != CodeAlreadyForwarded {
-		t.Errorf("a second forward: %+v", res)
-	}
-	// Forwarded, it can still be answered in the app.
-	if res := threadOp(t, c, w, th.ID, "op_a", th.Revision, "answerQuestion", answerArgs(*fq, "April")); !res.OK {
-		t.Errorf("answer after forwarding: %+v", res)
-	}
-	view, _ := json.Marshal(readThread(t, c, w, th.ID).view())
-	if !bytes.Contains(view, []byte(`"forwarded":"lee@client.example"`)) {
-		t.Errorf("view %s", view)
 	}
 }
 

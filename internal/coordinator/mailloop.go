@@ -795,6 +795,8 @@ func (c *Coordinator) place(t *Tree, workerID string, mb *Mailbox, s *MailSettin
 		log.Printf("worker %s: mail %s dropped: %s", workerID, msg.ID, d.Reason)
 		return act, nil
 	}
+	// An owner's mail passed decide: the edge has proved them (owners.go).
+	c.noteProved(workerID, sender, now)
 	if why := c.whyDropped(s, paused); why != "" {
 		act.Outcome, act.Reason = outcomeDropped, why
 		log.Printf("worker %s: mail %s dropped: %s", workerID, msg.ID, why)

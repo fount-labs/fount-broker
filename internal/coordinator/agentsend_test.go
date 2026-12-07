@@ -214,54 +214,32 @@ func TestAnAgentsReplyWakesTheMailLoop(t *testing.T) {
 	}
 }
 
-// A reply waits for a reviewer, with why, when the worker was paused.
-func TestAReplyWithoutSignOffIsHeldWithItsReason(t *testing.T) {
-	for _, c := range []struct {
-		name string
-		// during runs inside the job.
-		during func(r *sendRig)
-		held   string
-	}{
-		{name: "paused", during: func(r *sendRig) {
-			if res := r.workerOp(r.w.ID, "op_pause", "setPaused", switchArgs{On: true}); !res.OK {
-				r.t.Errorf("setPaused: %+v", res)
-			}
-		}, held: heldPaused},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			r := newAgentSendRig(t)
-			r.runner.act = func(string) { c.during(r) }
-			_, d := r.replied("Q3 close")
-			if d.ByAgent || d.State != draftPending || d.Held != c.held || d.Approval != nil {
-				t.Fatalf("reply %+v", d)
-			}
-			r.pass()
-			if n := r.send.count(r.send.delivered, d.MessageID); n != 0 {
-				t.Fatalf("delivered %d times", n)
-			}
-		})
+// Every reply to an owner's request is sent by the agent: a pause while
+// the job ran, or a job not scoped to its thread, holds nothing.
+func TestEveryReplyIsSentByTheAgent(t *testing.T) {
+	r := newAgentSendRig(t)
+	r.runner.act = func(string) {
+		if res := r.workerOp(r.w.ID, "op_pause", "setPaused", switchArgs{On: true}); !res.OK {
+			r.t.Errorf("setPaused: %+v", res)
+		}
+	}
+	_, d := r.replied("Q3 close")
+	if !d.ByAgent || d.Held != "" || d.State != draftSent {
+		t.Fatalf("reply %+v", d)
 	}
 }
 
-// A job with no record of being scoped, such as one from before every mail
-// job was, or one given the whole worker, has its reply held.
-func TestAnUnscopedJobsReplyIsHeld(t *testing.T) {
+// A reply goes only to the thread's owners the edge has proved: one who
+// hasn't mailed any agent of the license yet isn't sent it.
+func TestAReplyGoesOnlyToProvedOwners(t *testing.T) {
 	r := newAgentSendRig(t)
-	th, _ := r.replied("Q3 close")
-	if err := r.c.view(r.w.ID, anyDevice, func(tr *Tree) error {
-		s, err := loadMailSettings(tr)
-		if err != nil {
-			return err
-		}
-		if why := holdReason(tr, s, mailJobIDOf(t, th), []string{"dana@example.com"}); why != "" {
-			t.Errorf("the scoped job's reply: %q", why)
-		}
-		if why := holdReason(tr, s, "j_whole_worker", []string{"dana@example.com"}); why != heldUnscoped {
-			t.Errorf("an unscoped job's reply: %q", why)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
+	r.runner.act = func(string) { r.setProved("dana@example.com", false) }
+	id := r.edge.deliver(r.mb, email{from: "dana@example.com", to: testWorkerAddr, subject: "Q3 close"})
+	r.pass()
+	waitJob(t, r.c, mailJobID(id))
+	th := r.waitStatus(r.w.ID, onlyThread(t, r.threads(r.w.ID)).ID, StatusIdle)
+	if th.draftFor(mailJobID(id)) != nil {
+		t.Fatalf("a reply to an unproved owner: %+v", th.Entries)
 	}
 }
 

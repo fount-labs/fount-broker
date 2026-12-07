@@ -49,6 +49,11 @@ type State struct {
 	// AccountEmails are the verified emails accounts last connected with
 	// (accountemail.go), by account.
 	AccountEmails map[string]AccountEmail `json:"accountEmails,omitempty"`
+	// ProvedOwners are, by license, the owners whose signed mail has passed
+	// decide on one of the license's workers, and when first: the edge mails
+	// only an owner it has proved, and refuses a whole message with one it
+	// hasn't, so the coordinator mails no one else (owners.go).
+	ProvedOwners map[string]map[string]time.Time `json:"provedOwners,omitempty"`
 	// Saves counts the saves of this state, so a volume behind the newest
 	// backup of it is seen at boot (countedtree.go).
 	Saves uint64 `json:"saves,omitempty"`

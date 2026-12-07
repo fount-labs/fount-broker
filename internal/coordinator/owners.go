@@ -1,9 +1,12 @@
 package coordinator
 
 import (
+	"cmp"
 	"errors"
+	"log"
 	"slices"
 	"strings"
+	"time"
 )
 
 // A worker's owners (email-only-agents.md C1, new-tab-agent-threads.md P1):
@@ -66,9 +69,60 @@ func isOwner(owners []string, addr string) bool {
 	return slices.ContainsFunc(owners, func(o string) bool { return strings.EqualFold(o, strings.TrimSpace(addr)) })
 }
 
-// treeOwners are the owners of workerID, whose tree t is, or none when it
-// has no mailbox.
-func (c *Coordinator) treeOwners(t *Tree, workerID string) ([]string, error) {
+// licenseOf is the license whose owners' proof w shares: the edge proves an
+// owner once for every address under one license. Called with c.mu held.
+func licenseOf(w *Worker) string {
+	return cmp.Or(w.License, w.Account)
+}
+
+// noteProved records that owner's signed mail passed decide on workerID, so
+// the edge has proved them for its license.
+func (c *Coordinator) noteProved(workerID, owner string, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	w, ok := c.state.Workers[workerID]
+	if !ok {
+		return
+	}
+	license := licenseOf(w)
+	if _, ok := c.state.ProvedOwners[license][owner]; ok {
+		return
+	}
+	if c.state.ProvedOwners == nil {
+		c.state.ProvedOwners = map[string]map[string]time.Time{}
+	}
+	if c.state.ProvedOwners[license] == nil {
+		c.state.ProvedOwners[license] = map[string]time.Time{}
+	}
+	c.state.ProvedOwners[license][owner] = now.UTC()
+	if err := c.state.Save(c.cfg.StateDir); err != nil {
+		delete(c.state.ProvedOwners[license], owner)
+		log.Printf("worker %s: an owner's proof isn't kept: %v", workerID, err)
+	}
+}
+
+// mailableOwners are the owners of workerID, whose address is address, that
+// it may email: those the edge has proved.
+func (c *Coordinator) mailableOwners(workerID, address string) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	w, ok := c.state.Workers[workerID]
+	if !ok {
+		return nil
+	}
+	proved := c.state.ProvedOwners[licenseOf(w)]
+	var out []string
+	for _, o := range c.ownersLocked(workerID, address) {
+		if _, ok := proved[o]; ok {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// treeMailable is mailableOwners for the worker whose tree t is, or none
+// when it has no mailbox.
+func (c *Coordinator) treeMailable(t *Tree, workerID string) ([]string, error) {
 	mb, err := loadMailbox(t)
 	if errors.Is(err, ErrNoMailbox) {
 		return nil, nil
@@ -76,5 +130,5 @@ func (c *Coordinator) treeOwners(t *Tree, workerID string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return c.ownersOf(workerID, mb.Address), nil
+	return c.mailableOwners(workerID, mb.Address), nil
 }
