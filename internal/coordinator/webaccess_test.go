@@ -20,6 +20,9 @@ type webRunner struct {
 	mu    sync.Mutex
 	jobs  []runnerJob
 	rules []*jobweb.Web
+	// hold, when set, keeps each job running until it is closed, and
+	// started has a value once one is.
+	hold, started chan struct{}
 }
 
 func (r *webRunner) Run(_ context.Context, _, _ string, job JobDirs) (RunResult, error) {
@@ -38,6 +41,10 @@ func (r *webRunner) Run(_ context.Context, _, _ string, job JobDirs) (RunResult,
 	r.jobs = append(r.jobs, rj)
 	r.rules = append(r.rules, job.Web)
 	r.mu.Unlock()
+	if r.hold != nil {
+		r.started <- struct{}{}
+		<-r.hold
+	}
 	return RunResult{Events: eventsWith(readySummary)}, nil
 }
 

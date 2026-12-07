@@ -725,6 +725,10 @@ func (c *Coordinator) runJob(ctx context.Context, job Job, w Worker, spec JobSpe
 		return 0, 0, false, errors.New("couldn't prepare the job's folder")
 	}
 	c.noteJobModel(job.ID, modelIDOf(spec.Config))
+	if job.ThreadID != "" {
+		// The running turn shows the model now, not once the job ends.
+		c.followJob(w.ID, job.ThreadID)
+	}
 	if scope != nil {
 		// The job's own session is the only one it was given.
 		spec.SessionID = scope.session

@@ -149,6 +149,41 @@ func TestEachAgentsJobsRunOnItsOwnModel(t *testing.T) {
 	}
 }
 
+// A running turn shows the model its job runs on, not only once it ends.
+func TestARunningTurnShowsItsModel(t *testing.T) {
+	c, r, w := newWebCoordinator(t)
+	r.hold, r.started = make(chan struct{}), make(chan struct{}, 1)
+	defer close(r.hold)
+	if res := setModel(t, c, w, "op_a", "glm-5-3", 0); !res.OK {
+		t.Fatalf("setModel: %+v", res)
+	}
+	tid := startThread(t, c, w, "op_s1", "one").ThreadID
+	<-r.started
+	// The stored thread, as a watcher has it, not one a read brings up to
+	// date.
+	var th *threadRecord
+	if err := c.view(w.ID, anyDevice, func(tr *Tree) (err error) {
+		th, err = loadThread(tr, tid)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(th.view())
+	var v struct {
+		Entries []map[string]any `json:"entries"`
+	}
+	json.Unmarshal(data, &v)
+	for _, e := range v.Entries {
+		if e["kind"] == "agent-turn" {
+			if e["model"] != "glm-5-3" {
+				t.Fatalf("the running turn says model %v: %s", e["model"], data)
+			}
+			return
+		}
+	}
+	t.Fatalf("no turn in %s", data)
+}
+
 // GET /workers/{id}/mail, which the app reads for an agent's settings,
 // carries its model, setModel's base, the models it takes and the default.
 func TestTheMailViewShowsTheModel(t *testing.T) {
