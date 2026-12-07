@@ -266,8 +266,13 @@ func (c *Coordinator) afterFollow(t *Tree, th *threadRecord, now time.Time) (boo
 		if th.timedOut(j.ID) {
 			kind = noticeJobTimedOut
 		}
-		if err := c.threadNotice(t, th, mb, rs, mailable, kind, j.ID, now); err != nil {
+		told, err := c.threadNotice(t, th, mb, rs, mailable, kind, j.ID, now)
+		if err != nil {
 			return false, err
+		}
+		if !told {
+			// No owner can be told yet: the failure stays owed.
+			continue
 		}
 		j.Told, changed = true, true
 	}
@@ -582,23 +587,25 @@ func (c *Coordinator) problemNotice(t *Tree, workerID, threadID, kind, ref strin
 	if err != nil {
 		return err
 	}
-	return c.threadNotice(t, th, mb, rs, c.mailableOwners(workerID, mb.Address), kind, ref, now)
+	_, err = c.threadNotice(t, th, mb, rs, c.mailableOwners(workerID, mb.Address), kind, ref, now)
+	return err
 }
 
 // threadNotice tells th's owners the worker may mail about kind on it, once
-// per ref and owner.
-func (c *Coordinator) threadNotice(t *Tree, th *threadRecord, mb *Mailbox, rs *replySettings, mailable []string, kind, ref string, now time.Time) error {
-	for _, to := range th.replyRecipients(mailable) {
+// per ref and owner. It reports whether any owner has the notice staged.
+func (c *Coordinator) threadNotice(t *Tree, th *threadRecord, mb *Mailbox, rs *replySettings, mailable []string, kind, ref string, now time.Time) (bool, error) {
+	recipients := th.replyRecipients(mailable)
+	for _, to := range recipients {
 		parts := []string{sendKindNotice, kind, ref, to}
 		id := c.sendID(th.WorkerID, parts...)
 		if t.Has(sendPath(id)) {
 			continue
 		}
 		if err := c.sendNoticeTo(t, th, mb, rs, id, parts, kind, to, now); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return nil
+	return len(recipients) > 0, nil
 }
 
 func (c *Coordinator) sendNoticeTo(t *Tree, th *threadRecord, mb *Mailbox, rs *replySettings, id string, parts []string, kind, to string, now time.Time) error {

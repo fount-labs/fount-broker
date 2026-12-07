@@ -164,8 +164,9 @@ func (r *sendRig) followFailed(thID, jobID string, participants ...string) {
 	r.pass()
 }
 
-// A failed job's owners are told once, when it fails: following the thread
-// again tells no one, and someone on the thread since isn't told of it.
+// A failed job's owners are told once: following the thread again tells
+// no one. A failure nobody could be told of is told to the first owner on
+// the thread since.
 func TestAFailedJobIsToldOnce(t *testing.T) {
 	r := newAgentSendRig(t)
 	th, _ := r.replied("Q3 close")
@@ -180,8 +181,27 @@ func TestAFailedJobIsToldOnce(t *testing.T) {
 
 	r.followFailed(th.ID, "job_failed2")
 	r.followFailed(th.ID, "", "dana@example.com")
+	if got := r.failedTo("dana@example.com"); len(got) != 2 {
+		t.Fatalf("dana, on the thread since, wasn't told of a failure owed: %v", got)
+	}
+}
+
+// A failure with no owner to tell yet isn't marked told: once an owner is
+// proved, the next follow tells them.
+func TestAFailureNobodyCouldBeToldStaysOwed(t *testing.T) {
+	r := newAgentSendRig(t)
+	th, _ := r.replied("Q3 close")
+	r.c.mu.Lock()
+	r.c.state.ProvedOwners = nil
+	r.c.mu.Unlock()
+	r.followFailed(th.ID, "job_failed1", "dana@example.com")
+	if got := r.failedTo("dana@example.com"); len(got) != 0 {
+		t.Fatalf("an unproved owner was told: %v", got)
+	}
+	r.c.noteProved(r.w.ID, "dana@example.com", time.Now())
+	r.followFailed(th.ID, "", "dana@example.com")
 	if got := r.failedTo("dana@example.com"); len(got) != 1 {
-		t.Fatalf("dana, on the thread since, was told of an earlier failure: %v", got)
+		t.Fatalf("once proved %v", got)
 	}
 }
 
