@@ -156,7 +156,6 @@ challenge covers both:
 | `address` | `POST /address` | the parent mailbox |
 | `address_remove` | `POST /address/remove` | any mailbox of the handle, or the removed one |
 | `routing` | `PUT /routing` | the mailbox |
-| `connect` | `POST /connect` | the mailbox |
 | `send` | `POST /send`, with a body of up to 34 MiB | the mailbox |
 | `renew` | `POST /entitlement` | the mailbox |
 | `recover_challenge` | `GET /recover/{mailbox}?kc={path}`, `path` 64 lowercase hex | the mailbox |

@@ -26,7 +26,6 @@ const (
 	OpAddress            = "address"           // POST /address
 	OpAddressRemove      = "address_remove"    // POST /address/remove
 	OpRouting            = "routing"           // PUT /routing
-	OpConnect            = "connect"           // POST /connect
 	OpSend               = "send"              // POST /send
 	OpRenew              = "renew"             // POST /entitlement
 	OpRecoverChallenge   = "recover_challenge" // GET /recover/{mailbox}?kc={path}
@@ -72,7 +71,6 @@ var passOps = map[string]passOp{
 	OpAddress:       {method: http.MethodPost, path: "/address", perMailbox: true},
 	OpAddressRemove: {method: http.MethodPost, path: "/address/remove", perMailbox: true},
 	OpRouting:       {method: http.MethodPut, path: "/routing", perMailbox: true},
-	OpConnect:       {method: http.MethodPost, path: "/connect", perMailbox: true},
 	OpSend:          {method: http.MethodPost, path: "/send", perMailbox: true, maxBody: MaxSendBody},
 	OpRenew:         {method: http.MethodPost, path: "/entitlement", perMailbox: true},
 	OpRecoverChallenge: {method: http.MethodGet, path: "/recover/", perMailbox: true, auth: authNone,
