@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"slices"
 	"testing"
@@ -89,7 +90,7 @@ func TestMailOpsCheckTheRole(t *testing.T) {
 }
 
 // An owner's mail signed by another domain than their address's is dropped:
-// no signer is recorded for anyone.
+// each owner's signer is sent as their own domain, which clears any other.
 func TestAnOwnersMailSignedElsewhereIsDropped(t *testing.T) {
 	const gapps = "example-com.20230601.gappssmtp.com"
 	r := genRig(t, MailConfig{})
@@ -99,7 +100,7 @@ func TestAnOwnersMailSignedElsewhereIsDropped(t *testing.T) {
 	if a := r.ledger(w.ID).Acted[id]; a.Outcome != outcomeDropped || a.Reason != "signed by "+gapps+", not example.com" {
 		t.Fatalf("ledger: %+v", a)
 	}
-	if e := r.edge.coord.Mailbox(mb.MailboxID); len(e.Signers) != 0 {
+	if e := r.edge.coord.Mailbox(mb.MailboxID); fmt.Sprint(e.Signers) != "map[dana@example.com:example.com]" {
 		t.Fatalf("the edge's signers: %v", e.Signers)
 	}
 }

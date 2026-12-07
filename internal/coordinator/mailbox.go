@@ -159,6 +159,14 @@ type MailSettings struct {
 	EdgeOwners     []string `json:"edgeOwners,omitempty"`
 	OwnersSent     bool     `json:"ownersSent,omitempty"`
 	RoutingVersion uint64   `json:"routingVersion,omitempty"`
+	// OldRequesters, OldNoticeOwners and OldRoutingUnsent are what settings
+	// from before owners were worked out said the edge's list held: its
+	// requesters and the members it could notify, unless a change to them
+	// was unsent. The first owners sent count those as already taken, so
+	// they aren't added one per pass, and the first send clears them.
+	OldRequesters    []oldRequester `json:"requesters,omitempty"`
+	OldNoticeOwners  []string       `json:"noticeOwners,omitempty"`
+	OldRoutingUnsent bool           `json:"routingUnsent,omitempty"`
 	// Paused is the worker's own pause (setPaused): its mail doesn't run.
 	// PauseUnsent says the edge hasn't taken it yet. The edge's pause, as
 	// its listing says, is taken in when nothing is unsent.
@@ -168,6 +176,27 @@ type MailSettings struct {
 	// OwnersOnly says what the tree kept from before owners were worked out
 	// is dropped (oldmail.go).
 	OwnersOnly bool `json:"ownersOnly,omitempty"`
+}
+
+// oldRequester is a requester as settings from before owners kept one.
+type oldRequester struct {
+	Address string `json:"address"`
+}
+
+// oldEdgeOwners is what the edge's list held before owners were worked
+// out, lower-case, when the settings say it took it.
+func (s *MailSettings) oldEdgeOwners() []string {
+	if s.OwnersSent || s.OldRoutingUnsent {
+		return nil
+	}
+	var out []string
+	for _, r := range s.OldRequesters {
+		out = append(out, strings.ToLower(strings.TrimSpace(r.Address)))
+	}
+	for _, a := range s.OldNoticeOwners {
+		out = append(out, strings.ToLower(strings.TrimSpace(a)))
+	}
+	return out
 }
 
 func readJSON[T any](t *Tree, path string, v *T) (bool, error) {

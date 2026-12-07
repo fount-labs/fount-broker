@@ -55,9 +55,20 @@ func (c *Coordinator) sendOwedSettings(ctx context.Context, w Worker) (*MailSett
 			errs = append(errs, fmt.Errorf("pause: %w", err))
 		}
 	}
-	next, more := nextOwners(s.EdgeOwners, c.ownersOf(w.ID, mb.Address))
+	wanted, unknown := c.ownersKnown(w.ID, mb.Address)
+	if why := ownersHeld(s, wanted, unknown); why != "" {
+		// The edge keeps the list it has. An owner's email arriving kicks
+		// the worker's pass (accountemail.go), and the sweep comes anyway.
+		log.Printf("worker %s: owners not sent: %s", w.ID, why)
+		return s, errors.Join(errs...)
+	}
+	taken := s.EdgeOwners
+	if !s.OwnersSent {
+		taken = s.oldEdgeOwners()
+	}
+	next, more := nextOwners(taken, wanted)
 	if !s.OwnersSent || !slices.Equal(next, s.EdgeOwners) {
-		took, err := c.sendRouting(ctx, w, s, next)
+		took, err := c.sendRouting(ctx, w, s, taken, next)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("owners: %w", err))
 		}
@@ -67,6 +78,21 @@ func (c *Coordinator) sendOwedSettings(ctx context.Context, w Worker) (*MailSett
 		}
 	}
 	return s, errors.Join(errs...)
+}
+
+// ownersHeld says why the owners worked out, wanted, aren't sent, with
+// unknown accounts that would be owners but have no verified email kept:
+// a first list, which replaces requesters the edge has, waits until every
+// owner is known, and a list that would be empty only because none are
+// known is never sent. An empty list refuses all mail to the worker.
+func ownersHeld(s *MailSettings, wanted []string, unknown int) string {
+	switch {
+	case !s.OwnersSent && unknown > 0:
+		return fmt.Sprintf("%d owners haven't connected with a verified email yet", unknown)
+	case len(wanted) == 0 && unknown > 0:
+		return "no owner has connected with a verified email yet"
+	}
+	return ""
 }
 
 func (c *Coordinator) sendPause(ctx context.Context, w Worker, s *MailSettings) error {
@@ -82,18 +108,20 @@ func (c *Coordinator) sendPause(ctx context.Context, w Worker, s *MailSettings) 
 	})
 }
 
-// sendRouting writes w's owner list, owners. It reports whether the edge
-// took a list with a new owner in it.
+// sendRouting writes w's owner list, owners, over taken, those the edge
+// has. It reports whether the edge took a list with a new owner in it.
 //
-// The list carries no signers: an owner is proved by their own domain's
-// signature. The edge keeps a signer it recorded before for an owner the list
-// names without one.
-func (c *Coordinator) sendRouting(ctx context.Context, w Worker, s *MailSettings, owners []string) (bool, error) {
+// An owner is proved only by their own domain's signature
+// (owner-signer-confirmation.md: no other signer for launch). The edge keeps
+// a signer it recorded before for an owner a list names without one, and
+// mail it admits by that signer decide drops, so each owner is sent with
+// their own domain, which clears it.
+func (c *Coordinator) sendRouting(ctx context.Context, w Worker, s *MailSettings, taken, owners []string) (bool, error) {
 	version := s.RoutingVersion + 1
-	added := !isSubset(owners, s.EdgeOwners)
+	added := !isSubset(owners, taken)
 	var err error
 	for tries := 0; tries < maxRoutingTries; {
-		err = c.mail.service.SetRouting(ctx, w.Mailbox, version, owners, nil)
+		err = c.mail.service.SetRouting(ctx, w.Mailbox, version, owners, ownSigners(owners))
 		switch {
 		case mail.StaleRouting(err):
 			version++
@@ -103,7 +131,7 @@ func (c *Coordinator) sendRouting(ctx context.Context, w Worker, s *MailSettings
 			// The edge's queue of owner notices is full: the new owner
 			// waits for a later pass, and the rest of the list goes now.
 			log.Printf("worker %s: the edge's owner-notice limit holds a new owner back for now", w.ID)
-			owners = slices.DeleteFunc(slices.Clone(owners), func(a string) bool { return !slices.Contains(s.EdgeOwners, a) })
+			owners = slices.DeleteFunc(slices.Clone(owners), func(a string) bool { return !slices.Contains(taken, a) })
 			added = false
 			if s.OwnersSent && slices.Equal(owners, s.EdgeOwners) {
 				return false, nil
@@ -117,6 +145,7 @@ func (c *Coordinator) sendRouting(ctx context.Context, w Worker, s *MailSettings
 		return added, c.changeMailSettings(w.ID, func(cur *MailSettings) bool {
 			cur.RoutingVersion = max(cur.RoutingVersion, version)
 			cur.EdgeOwners, cur.OwnersSent = owners, true
+			cur.OldRequesters, cur.OldNoticeOwners, cur.OldRoutingUnsent = nil, nil, false
 			return true
 		})
 	case mail.StaleRouting(err):
@@ -133,6 +162,19 @@ func (c *Coordinator) sendRouting(ctx context.Context, w Worker, s *MailSettings
 		}
 	}
 	return false, err
+}
+
+// ownSigners maps each of owners to their own address's domain: the edge
+// clears any other signer it recorded for them.
+func ownSigners(owners []string) map[string]string {
+	if len(owners) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(owners))
+	for _, o := range owners {
+		out[o] = domainOf(o)
+	}
+	return out
 }
 
 // edgeMaxOwners is the most owners the edge takes on one list.

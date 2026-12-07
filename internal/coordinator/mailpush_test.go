@@ -6,14 +6,15 @@ import (
 	"testing"
 )
 
-// The coordinator sends the edge the worker's owners, with no signers, once
-// per change: a pass with nothing new sends nothing.
+// The coordinator sends the edge the worker's owners, each with their own
+// domain as signer (which clears another recorded one), once per change: a
+// pass with nothing new sends nothing.
 func TestTheCoordinatorSendsTheOwners(t *testing.T) {
 	r := genRig(t, MailConfig{})
 	w, mb := r.worker()
 	r.pass()
 	e := r.edge.coord.Mailbox(mb.MailboxID)
-	if e.RoutingVersion != 1 || fmt.Sprint(e.Owners) != "[dana@example.com]" || len(e.Signers) != 0 {
+	if e.RoutingVersion != 1 || fmt.Sprint(e.Owners) != "[dana@example.com]" || fmt.Sprint(e.Signers) != "map[dana@example.com:example.com]" {
 		t.Fatalf("edge holds %d %v %v", e.RoutingVersion, e.Owners, e.Signers)
 	}
 	if s := r.settings(w.ID); !s.OwnersSent || s.RoutingVersion != 1 || fmt.Sprint(s.EdgeOwners) != "[dana@example.com]" {
@@ -158,6 +159,69 @@ func TestTheEdgesPauseShows(t *testing.T) {
 	r.edge.mu.Unlock()
 	r.pass()
 	if s := r.settings(w.ID); s.Paused || s.PausedRev != 2 {
+		t.Fatalf("settings %+v", s)
+	}
+}
+
+// A worker whose owner hasn't connected with a verified email yet keeps the
+// list the edge has: an empty first list would refuse all its mail. It goes
+// once the email arrives.
+func TestOwnersWaitForAVerifiedEmail(t *testing.T) {
+	r := genRig(t, MailConfig{})
+	w, err := r.c.CreateWorker("acct_1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mb := newMailbox(t, testWorkerAddr)
+	r.edge.register(mb)
+	if err := r.c.SetMailbox(w.ID, mb); err != nil {
+		t.Fatal(err)
+	}
+	r.edge.coord.SetRouting(mb.MailboxID, 3, []string{"dana@example.com", "old@example.com"})
+	r.pass()
+	if e := r.edge.coord.Mailbox(mb.MailboxID); e.RoutingVersion != 3 || fmt.Sprint(e.Owners) != "[dana@example.com old@example.com]" {
+		t.Fatalf("the edge's list was replaced: %d %v", e.RoutingVersion, e.Owners)
+	}
+	if s := r.settings(w.ID); s.OwnersSent {
+		t.Fatalf("settings %+v", s)
+	}
+
+	r.c.noteVerifiedEmail(w.Account, "dana@example.com")
+	r.pass()
+	if e := r.edge.coord.Mailbox(mb.MailboxID); fmt.Sprint(e.Owners) != "[dana@example.com]" {
+		t.Fatalf("edge holds %v", e.Owners)
+	}
+	if s := r.settings(w.ID); !s.OwnersSent {
+		t.Fatalf("settings %+v", s)
+	}
+}
+
+// A team's first owners go together when the edge already had them, as
+// requesters or members to notify: re-adding them one per pass would leave
+// the rest refused meanwhile, and queue the edge's owner notices.
+func TestTheFirstOwnersCountTheEdgesOldList(t *testing.T) {
+	r := newTeamMailRig(t, modeFull)
+	r.join()
+	r.edge.coord.LimitNewOwners(1)
+	if err := r.c.change(r.w.ID, anyDevice, func(tr *Tree) error {
+		s, err := loadMailSettings(tr)
+		if err != nil {
+			return err
+		}
+		s.OwnersSent, s.EdgeOwners = false, nil
+		s.OldRequesters = []oldRequester{{Address: "Dana@example.com"}}
+		s.OldNoticeOwners = []string{"maria@example.com"}
+		return writeJSON(tr, mailSettingsPath, s)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.edge.coord.SetRouting(r.mb.MailboxID, 2, []string{"dana@example.com", "maria@example.com"})
+	r.pass()
+	if got := r.edgeOwners(); got != "[dana@example.com maria@example.com]" {
+		t.Fatalf("edge holds %s", got)
+	}
+	s := r.settings(r.w.ID)
+	if !s.OwnersSent || len(s.OldRequesters) != 0 || len(s.OldNoticeOwners) != 0 {
 		t.Fatalf("settings %+v", s)
 	}
 }
