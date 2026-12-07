@@ -22,10 +22,8 @@ import (
 //
 // A record moves through these states, each written in a tree change:
 //
-//	draft ──approve──▶ sending ──▶ sent | partly_sent | failed | maybe_sent
-//	draft ──discard──▶ discarded
-//	failed ──sendAgain──▶ sending (the same bytes, the same Message-ID)
-//	maybe_sent ──sendAgain{duplicateOk}──▶ a new record, attempt+1, a new Message-ID
+//	draft ──agentSend──▶ sending ──▶ sent | partly_sent | failed | maybe_sent
+//	failed (RECIPIENT_NOT_ALLOWED) ──▶ a new record, attempt+1, for the owners left (replyToOwners)
 //	sending ──▶ skipped (a notice to someone the edge won't mail yet)
 //
 // "sending" is committed before anything is posted. The driver (runSends)
@@ -52,13 +50,12 @@ const (
 
 	// A record's states. sent, partly_sent, maybe_sent and failed are
 	// Desktop's SendState.
-	sendDraft     = "draft"
-	sendSending   = "sending"
-	sendSent      = "sent"
-	sendPartly    = "partly_sent"
-	sendMaybe     = "maybe_sent"
-	sendFailed    = "failed"
-	sendDiscarded = "discarded"
+	sendDraft   = "draft"
+	sendSending = "sending"
+	sendSent    = "sent"
+	sendPartly  = "partly_sent"
+	sendMaybe   = "maybe_sent"
+	sendFailed  = "failed"
 	// sendSkipped is a notice the edge wouldn't post because its recipient
 	// hasn't emailed the worker yet, so isn't proved to it ("not_proven").
 	// Fount shows the notice anyway; nothing is wrong and nothing is retried.
@@ -103,7 +100,7 @@ type sendRecord struct {
 	Kind     string `json:"kind"`
 	ThreadID string `json:"threadId"`
 	// A reply's draft and its revision, and which attempt at it this is: 1,
-	// then one more for each new Message-ID sendAgain made.
+	// then one more for each new Message-ID it was built again under.
 	DraftID   string `json:"draftId,omitempty"`
 	DraftRev  int    `json:"draftRev,omitempty"`
 	Attempt   int    `json:"attempt"`
@@ -162,7 +159,8 @@ type approval struct {
 	DKIM  string `json:"dkim,omitempty"`
 	Email string `json:"email,omitempty"`
 	// Member is the approver's team member id; Token the approving
-	// device's signed approval (approvalsig.go), for an approval in the app.
+	// device's signed approval, for an approval in the app before every
+	// reply was the agent's.
 	Member string `json:"member,omitempty"`
 	// Resent is who asked for this attempt after an earlier one may have
 	// arrived; the approval above is still the one that signed it.

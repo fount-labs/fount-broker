@@ -76,7 +76,6 @@ func (m *mailEntry) references() []string {
 
 const (
 	heldWaiting = "held"
-	heldRun     = "run"
 	heldAdded   = "added"
 
 	intakePending = "pending"

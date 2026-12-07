@@ -2,6 +2,8 @@ package coordinator
 
 import (
 	"bytes"
+	"io"
+	"mime/quotedprintable"
 	"net/mail"
 	"strings"
 	"testing"
@@ -199,4 +201,17 @@ func TestAPausedWorkersQuestionCloses(t *testing.T) {
 	if q := questionsOn(th)[0]; q.Emailed != nil || q.State != questionClosed {
 		t.Fatalf("the question %+v", q)
 	}
+}
+
+func decodedBody(t *testing.T, m *mail.Message) string {
+	t.Helper()
+	var r io.Reader = m.Body
+	if strings.EqualFold(m.Header.Get("Content-Transfer-Encoding"), "quoted-printable") {
+		r = quotedprintable.NewReader(m.Body)
+	}
+	data, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.ReplaceAll(string(data), "\r\n", "\n")
 }

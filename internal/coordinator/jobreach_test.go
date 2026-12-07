@@ -92,11 +92,9 @@ func TestEachJobsBrokerReachesOnlyWhatItNeeds(t *testing.T) {
 	if res := setWebAccess(t, c, w, "op_search", "search", 0); !res.OK {
 		t.Fatalf("setWebAccess: %+v", res)
 	}
-	th := waitThread(t, c, w, tid, "idle", func(th *threadRecord) bool { return th.Status == StatusIdle })
-	if res := threadOp(t, c, w, tid, "op_note", th.Revision, "sendNote", map[string]any{"text": "again"}); !res.OK {
-		t.Fatalf("sendNote: %+v", res)
-	}
-	waitThread(t, c, w, tid, "the second turn", func(th *threadRecord) bool {
+	waitThread(t, c, w, tid, "idle", func(th *threadRecord) bool { return th.Status == StatusIdle })
+	tid = startThread(t, c, w, "op_again", "again").ThreadID
+	waitThread(t, c, w, tid, "the second job", func(th *threadRecord) bool {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		return th.Status == StatusIdle && len(r.reaches[jobwire.ModeAgent]) == 2

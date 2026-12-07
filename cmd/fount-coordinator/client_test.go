@@ -154,11 +154,13 @@ func TestDesktopReachesItsAccountOverTheChannel(t *testing.T) {
 	if code, body := do(acme, "GET", "v1/workers/"+w.ID+"/files?prefix=root/", ""); code != 200 || !strings.Contains(body, "root/instructions.md") {
 		t.Fatalf("list: %d %s", code, body)
 	}
-	code, body = do(acme, "POST", "v1/workers/"+w.ID+"/jobs", `{"threadId":"t1","sessionId":"s1","instruction":"hi","config":{}}`)
-	var j struct{ ID string }
-	json.Unmarshal([]byte(body), &j)
-	if code != http.StatusAccepted {
+	// Jobs are asked for by email alone: the account API queues none.
+	if code, body := do(acme, "POST", "v1/workers/"+w.ID+"/jobs", `{"threadId":"t1","sessionId":"s1","instruction":"hi","config":{}}`); code != http.StatusNotFound {
 		t.Fatalf("enqueue: %d %s", code, body)
+	}
+	j, err := c.Enqueue(w.ID, coordinator.JobSpec{ThreadID: "t1", SessionID: "s1", Instruction: "hi", Config: json.RawMessage(`{}`)})
+	if err != nil {
+		t.Fatal(err)
 	}
 	if code, body := do(acme, "GET", "v1/jobs/"+j.ID, ""); code != 200 || !strings.Contains(body, `"queued"`) {
 		t.Fatalf("job: %d %s", code, body)

@@ -45,7 +45,6 @@ type actedMail struct {
 
 const (
 	outcomeJob     = "job"
-	outcomeHeld    = "held"
 	outcomeContext = "context"
 	outcomeNotRun  = "not_run"
 	outcomeDropped = "dropped"

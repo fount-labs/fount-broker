@@ -205,9 +205,7 @@ func restoreRunbookDrill(t *testing.T, bucket BackupBucket) {
 	if d := s.draft(th.ID, e.ID); d.State != draftPending || d.MessageID != messageID {
 		t.Fatalf("the restored draft: %+v", d)
 	}
-	if res := s.approve(th, e, "op_ok", 1); !res.OK {
-		t.Fatalf("approving the restored draft: %+v", res)
-	}
+	s.release(th, e)
 	r.pass()
 	if n := s.send.count(s.send.delivered, messageID); n != 1 {
 		t.Fatalf("the restored draft was delivered %d times", n)

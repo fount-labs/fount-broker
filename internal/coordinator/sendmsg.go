@@ -414,8 +414,7 @@ func cutLast(s, sep string) (string, string, bool) {
 // the coordinator holds (decision 25), over what the email is, so a retry
 // rebuilds the same ID and a member holding the worker's DEK can't mint one.
 const (
-	messageIDInfo  = "fount-coordinator/message-id/v1"
-	approvalIDInfo = "fount-coordinator/approval-token/v1"
+	messageIDInfo = "fount-coordinator/message-id/v1"
 )
 
 var crockford = base32.NewEncoding("0123456789abcdefghjkmnpqrstvwxyz").WithPadding(base32.NoPadding)

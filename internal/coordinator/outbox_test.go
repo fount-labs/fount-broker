@@ -100,9 +100,7 @@ func TestTheOutboxIsTheReplysFiles(t *testing.T) {
 	if turns != 1 {
 		t.Fatalf("%d turns of job %s in the view", turns, job)
 	}
-	if res := r.approve(th, e, "op_ok", 1); !res.OK {
-		t.Fatalf("approve: %+v", res)
-	}
+	r.release(th, e)
 	th, _ = r.c.thread(anyDevice, r.w.ID, th.ID)
 	sent := th.entry(e.ID).Draft
 	reply := "02 " + time.Now().UTC().Format("2006-01-02") + " Reply"

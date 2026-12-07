@@ -12,24 +12,22 @@ import (
 
 // Drafts (launch-plan D). A job's final answer on a mail thread becomes a
 // draft reply, by Desktop's rules (thread/home.rs draft_created): to the
-// thread's participants who are still requesters, the turn's text, once per
+// thread's participants who are still owners, the turn's text, once per
 // job; no recipient or no text is no draft. Its exact bytes are built then
 // (decision 14) and kept in the send journal as a "draft" record, under a
 // Message-ID derived from the draft id, its draft_rev and the attempt, with the
-// footer (decision 13). Approving sends exactly those bytes.
+// footer (decision 13). Sending sends exactly those bytes.
 //
-// How finished work reaches people (permissions.md §5, decision 12,
-// 2026-12-02): the agent sends each draft itself (agentSend), unless a check
-// holds it (holdReason), with the reason on the draft. A held draft is
-// approved in Fount only; every reviewer hears it's waiting without its
-// content (draftNotice).
+// How finished work reaches people (email-only-agents.md C3): the agent
+// sends each draft itself (agentSend), to the thread's participants who are
+// owners it may mail (mailableOwners). Drafts held for a reviewer are from
+// before, and nothing approves them now.
 
 const (
 	entryDraft = "draft"
 
-	draftPending   = "pending"
-	draftSent      = "sent"
-	draftDiscarded = "discarded"
+	draftPending = "pending"
+	draftSent    = "sent"
 
 	draftContentResult = "result"
 
@@ -55,9 +53,8 @@ type draftEntry struct {
 	AgentText string `json:"agentText"`
 	Text      string `json:"text"`
 	// Files are the files the email carries, by path in the worker's tree:
-	// its job's outbox (jobs/<job id>/outbox/) and members' saves of them
-	// (draftfiles.go). FileHashes are each one's SHA-256, hex, which a signed
-	// approval names. Sources are the files the job was given that an outbox
+	// its job's outbox (jobs/<job id>/outbox/). FileHashes are each one's
+	// SHA-256, hex. Sources are the files the job was given that an outbox
 	// file is a copy of, edited or not, by its path (keepOutboxSources).
 	// Summaries are what the job said changed in each outbox file, by its
 	// path (keepOutputSummaries).
@@ -85,24 +82,10 @@ type draftEntry struct {
 	// Approval is who approved it; Discarded who discarded it.
 	Approval  *approval  `json:"approval,omitempty"`
 	Discarded *decidedBy `json:"discarded,omitempty"`
-	// Ask is the approval email the owner was sent for this draft_rev.
-	Ask *approvalAsk `json:"ask,omitempty"`
-	// Claim is who said they're reviewing it, until when (claim.go).
-	Claim *draftClaim `json:"claim,omitempty"`
-	// Edits are the members' saves of its files, each a draft_rev
-	// (draftfiles.go); every version stays in the worker root.
-	Edits []draftEdit `json:"edits,omitempty"`
-	// Asks are the approval emails sent to reviewers other than the owner
-	// for this draft_rev, each with its own token (Ask is the owner's),
-	// before approval by email was dropped.
-	Asks []approvalAsk `json:"asks,omitempty"`
 	// Send mirrors the journal record once it is sending.
 	Send *sendView `json:"send,omitempty"`
-	// SupersededBy is the newer draft made on the thread while this one
-	// was pending. It can still be approved in Fount.
-	SupersededBy string `json:"supersededBy,omitempty"`
-	// ByAgent says the agent sent it without a person's approval. Held is
-	// why it waits for a reviewer instead (holdReason).
+	// ByAgent says the agent sent it without a person's approval, as every
+	// reply is now. Held is why one from before waited for a reviewer.
 	ByAgent bool   `json:"byAgent,omitempty"`
 	Held    string `json:"held,omitempty"`
 }
@@ -164,26 +147,6 @@ func (th *threadRecord) pendingDraft() bool {
 	})
 }
 
-// supersede marks every draft pending on th before draft id as superseded
-// by it, so a "yes" to one of their approval emails is refused, whatever
-// becomes of id: sent from Fount, discarded or still waiting (2026-11-25
-// re-review, N6). Their approval emails no longer send anything, which the
-// vault counts.
-func (th *threadRecord) supersede(t *Tree, id string) {
-	for i := range th.Entries {
-		e := &th.Entries[i]
-		if e.ID == id {
-			return
-		}
-		if e.Kind == entryDraft && e.Draft.State == draftPending && e.Draft.SupersededBy == "" {
-			e.Draft.SupersededBy = id
-			if e.Draft.Ask != nil || len(e.Draft.Asks) > 0 {
-				t.countChange()
-			}
-		}
-	}
-}
-
 // draftFor is the draft a job's turn made, or nil.
 func (th *threadRecord) draftFor(jobID string) *threadEntry {
 	for i := range th.Entries {
@@ -193,6 +156,10 @@ func (th *threadRecord) draftFor(jobID string) *threadEntry {
 	}
 	return nil
 }
+
+// verdictApproval is an approval email of a draft's, from before approval
+// by email went: it is on old threads, and answers nothing.
+const verdictApproval = "approval"
 
 // newestMail is the newest received email on th from one of its
 // participants, which a reply answers: not an approval of a draft, which
@@ -225,17 +192,40 @@ func (th *threadRecord) replyTo(d *draftEntry, domain string) {
 	d.Subject = replySubject(cmp.Or(m.Subject, th.Subject))
 	d.InReplyTo, d.References = m.MessageID, nil
 	for _, ref := range m.references() {
-		if len(approvalIDs(ref, domain)) == 0 || sent[strings.ToLower(ref)] {
+		if len(ownMessageIDs(ref, domain)) == 0 || sent[strings.ToLower(ref)] {
 			d.References = append(d.References, ref)
 		}
 	}
 }
 
+// ownMessageIDs are the random parts of the worker's own Message-IDs a
+// header value names, fm.<26>.<token>@<domain>.
+func ownMessageIDs(value, domain string) []string {
+	var out []string
+	for rest := value; ; {
+		_, after, ok := strings.Cut(rest, "<")
+		if !ok {
+			break
+		}
+		id, next, ok := strings.Cut(after, ">")
+		if !ok {
+			break
+		}
+		rest = next
+		local, d, ok := cutLast(id, "@")
+		parts := strings.Split(local, ".")
+		if ok && strings.EqualFold(d, domain) && len(parts) == 3 && parts[0] == "fm" && len(parts[1]) == 26 {
+			out = append(out, strings.ToLower(parts[1]))
+		}
+	}
+	return out
+}
+
 // afterFollow is what the coordinator does once a thread is up to its jobs:
 // send the reply to each turn an owner's email asked for that ended with an
 // answer, email its questions, and tell the thread's owners of a failed job.
-// A turn asked for in Fount sends nothing: draftReply makes its email on
-// request. It changes th at one new revision, or not at all.
+// A turn asked for in Fount sends nothing. It changes th at one new
+// revision, or not at all.
 func (c *Coordinator) afterFollow(t *Tree, th *threadRecord, now time.Time) (bool, error) {
 	if len(th.Participants) == 0 && !slices.ContainsFunc(th.Jobs, func(j threadJob) bool { return j.State == JobFailed }) {
 		return false, nil
@@ -323,7 +313,7 @@ func (c *Coordinator) makeDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *repl
 	if len(to) == 0 {
 		return false, nil
 	}
-	id, d, err := c.resultDraft(t, th, mb, rs, turn, to, "", rev, now)
+	id, _, err := c.resultDraft(t, th, mb, rs, turn, to, rev, now)
 	if isRefusal(err) || errors.Is(err, ErrInvalid) {
 		// No email can be made of it: the turn's answer stays on the
 		// thread, and the thread says why there's no draft.
@@ -331,9 +321,6 @@ func (c *Coordinator) makeDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *repl
 	}
 	if err != nil {
 		return false, err
-	}
-	if !d.ByAgent {
-		return false, fmt.Errorf("the reply to job %s isn't the agent's", turn.JobID)
 	}
 	return true, c.agentSend(t, th, th.entry(id), rev, now)
 }
@@ -345,10 +332,10 @@ func (c *Coordinator) makeDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *repl
 // outbox, unattached.
 // When no email can be made of it, it takes the entry off th again and
 // returns the build's error.
-func (c *Coordinator) resultDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *replySettings, turn threadEntry, to []string, held string, rev uint64, now time.Time) (string, *draftEntry, error) {
+func (c *Coordinator) resultDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *replySettings, turn threadEntry, to []string, rev uint64, now time.Time) (string, *draftEntry, error) {
 	d := &draftEntry{
 		Content: draftContentResult, DraftRev: 1, State: draftPending, To: to, Subject: replySubject(th.Subject),
-		AgentText: strings.TrimSpace(turn.Text), Text: strings.TrimSpace(turn.Text), Held: held, ByAgent: held == "",
+		AgentText: strings.TrimSpace(turn.Text), Text: strings.TrimSpace(turn.Text), ByAgent: true,
 	}
 	th.replyTo(d, domainOf(mb.Address))
 	if len(turn.Outputs) > 0 {
@@ -392,13 +379,8 @@ func (c *Coordinator) resultDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *re
 	if err != nil {
 		return "", nil, err
 	}
-	th.supersede(t, id)
 	return id, d, nil
 }
-
-// heldFromApp: the turn was asked for in Fount and its reply drafted there
-// on request (draftReply), so whoever asked reviews it there.
-const heldFromApp = "from_app"
 
 // agentSend sends e's draft as the agent, with no person's approval: its
 // record is marked as the agent's, which its seal binds.
@@ -516,7 +498,7 @@ func (th *threadRecord) versionName(draftID, name, hash string) string {
 func (d *draftEntry) outputLines(names []string) []outputLine {
 	var out []outputLine
 	for i, p := range d.Files {
-		from := d.origin(p)
+		from := p
 		summary := "new"
 		if src, ok := d.Sources[from]; ok {
 			summary = "changed"
@@ -528,16 +510,6 @@ func (d *draftEntry) outputLines(names []string) []outputLine {
 		out = append(out, outputLine{Name: names[i], Summary: cmp.Or(d.Summaries[from], summary)})
 	}
 	return out
-}
-
-// origin is the outbox file d's file p is, through members' saves of it.
-func (d *draftEntry) origin(p string) string {
-	for _, ed := range slices.Backward(d.Edits) {
-		if ed.Path == p {
-			p = ed.From
-		}
-	}
-	return p
 }
 
 // openLink is a reply's "Open in Fount" link to th: ids only, in the
@@ -667,19 +639,13 @@ type draftView struct {
 	JobID    string           `json:"jobId,omitempty"`
 	// QuestionID is the question a forwarded question's draft asks.
 	QuestionID string `json:"questionId,omitempty"`
-	// Hash is the SHA-256 of the bytes approving sends, which approveDraft
-	// may name; MessageID is theirs.
+	// Hash is the SHA-256 of the bytes; MessageID is theirs.
 	Hash      string `json:"hash"`
 	MessageID string `json:"messageId"`
-	// FileHashes are each file's SHA-256 by its path in the worker root,
-	// which a device's signed approval names (approvalsig.go); Claim is a
-	// claim in force (claim.go).
+	// FileHashes are each file's SHA-256 by its path in the worker root.
 	FileHashes map[string]string `json:"fileHashes,omitempty"`
-	Claim      *draftClaim       `json:"claim,omitempty"`
-	// Edits are the members' saves of its files (draftfiles.go), oldest
-	// first.
-	Edits []editView `json:"edits,omitempty"`
-	// Held is why a draft waits for a reviewer (holdReason).
+	// Held is why a draft from before every reply was the agent's waited
+	// for a reviewer.
 	Held string `json:"held,omitempty"`
 }
 
@@ -710,11 +676,11 @@ func draftViews(head entryHead, th *threadRecord, e threadEntry) []DisplayEntry 
 	v := draftView{
 		entryHead: head, Content: d.Content, State: d.State, DraftRev: d.DraftRev, To: d.To, Subject: d.Subject,
 		Text: d.Text, JobID: e.JobID, QuestionID: d.QuestionID, Hash: d.Hash, MessageID: d.MessageID,
-		FileHashes: d.FileHashes, Claim: d.Claim, Held: d.Held,
+		FileHashes: d.FileHashes, Held: d.Held,
 	}
 	var files []attachmentView
 	for _, p := range d.Files {
-		a := attachmentView{Name: d.sentName(p), Path: p, Note: d.Summaries[d.origin(p)]}
+		a := attachmentView{Name: d.sentName(p), Path: p, Note: d.Summaries[p]}
 		if src, ok := d.Sources[p]; ok {
 			a.Source = src.Path
 		}
@@ -730,13 +696,10 @@ func draftViews(head entryHead, th *threadRecord, e threadEntry) []DisplayEntry 
 		for i, p := range d.SentFiles {
 			a := attachmentView{Name: path.Base(p), Path: p}
 			if len(d.SentFiles) == len(d.Files) {
-				a.Note = d.Summaries[d.origin(d.Files[i])]
+				a.Note = d.Summaries[d.Files[i]]
 			}
 			files = append(files, a)
 		}
-	}
-	for _, ed := range d.Edits {
-		v.Edits = append(v.Edits, editView{Path: ed.Path, Name: path.Base(ed.Path), DraftRev: ed.DraftRev, By: ed.By, Member: ed.Member, At: ed.At.UTC().Format(time.RFC3339)})
 	}
 	out := []DisplayEntry{v}
 	switch {

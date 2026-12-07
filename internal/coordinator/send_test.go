@@ -201,9 +201,9 @@ func sendRigOn(t *testing.T, r *mailRig, mode string) *sendRig {
 	return &sendRig{mailRig: r, send: se, w: w, mb: mb}
 }
 
-// drafted delivers a request from dana, whose reply isn't sent because her
-// proof is forgotten while the job runs, then makes a reply held for review
-// on the thread, as draftReply does for a turn asked for in Fount.
+// drafted delivers a request from dana, whose reply isn't made because her
+// proof is forgotten while the job runs, then makes the agent's reply on
+// the thread without sending it: release sends it.
 func (r *sendRig) drafted() (*threadRecord, *threadEntry) {
 	r.t.Helper()
 	r.runner.mu.Lock()
@@ -237,13 +237,13 @@ func (r *sendRig) drafted() (*threadRecord, *threadEntry) {
 		if err != nil {
 			return err
 		}
-		i := th.lastTurn(mailJobID(id))
+		i := slices.IndexFunc(th.Entries, func(e threadEntry) bool { return e.Kind == entryTurn && e.JobID == mailJobID(id) })
 		if i < 0 {
 			return fmt.Errorf("no turn on %+v", th.Entries)
 		}
 		rev := th.Revision + 1
 		th.Entries[i].Rev = rev
-		if _, _, err := r.c.resultDraft(t, th, mb, rs, th.Entries[i], []string{"dana@example.com"}, heldFromApp, rev, time.Now()); err != nil {
+		if _, _, err := r.c.resultDraft(t, th, mb, rs, th.Entries[i], []string{"dana@example.com"}, rev, time.Now()); err != nil {
 			return err
 		}
 		th.Revision = rev
@@ -295,14 +295,23 @@ func draftOn(t *testing.T, th *threadRecord) *threadEntry {
 	return nil
 }
 
-func (r *sendRig) approve(th *threadRecord, d *threadEntry, opID string, rev int) OpResult {
+// release sends the agent's reply e on th that drafted made.
+func (r *sendRig) release(th *threadRecord, e *threadEntry) {
 	r.t.Helper()
-	raw, _ := json.Marshal(map[string]any{"draftId": d.ID, "draftRev": rev})
-	res, err := r.c.applyThreadOp(anyDevice, r.w.ID, th.ID, opEnvelope{OpID: opID, ThreadID: th.ID, BaseRevision: th.Revision, Kind: "approveDraft", Args: raw})
-	if err != nil {
+	if err := r.c.change(r.w.ID, anyDevice, func(t *Tree) error {
+		th, err := loadThread(t, th.ID)
+		if err != nil {
+			return err
+		}
+		rev := th.Revision + 1
+		if err := r.c.agentSend(t, th, th.entry(e.ID), rev, time.Now()); err != nil {
+			return err
+		}
+		th.finish(rev, time.Now())
+		return saveThread(t, th)
+	}); err != nil {
 		r.t.Fatal(err)
 	}
-	return res
 }
 
 func (r *sendRig) draft(threadID, draftID string) *draftEntry {
@@ -314,11 +323,13 @@ func (r *sendRig) draft(threadID, draftID string) *draftEntry {
 	return th.entry(draftID).Draft
 }
 
-func TestAJobsAnswerBecomesADraftWithItsBytes(t *testing.T) {
+func TestAJobsAnswerBecomesAReplyWithItsBytes(t *testing.T) {
 	r := newSendRig(t, modeNotify)
 	th, e := r.drafted()
-	d := e.Draft
-	if d.State != draftPending || d.DraftRev != 1 || !slices.Equal(d.To, []string{"dana@example.com"}) || d.Subject != "Re: Q3 close" {
+	r.release(th, e)
+	th, _ = r.c.thread(anyDevice, r.w.ID, th.ID)
+	d := th.entry(e.ID).Draft
+	if d.State != draftSent || !d.ByAgent || d.DraftRev != 1 || !slices.Equal(d.To, []string{"dana@example.com"}) || d.Subject != "Re: Q3 close" {
 		t.Fatalf("draft %+v", d)
 	}
 	if !strings.HasPrefix(d.MessageID, "<fm.") || !strings.HasSuffix(d.MessageID, "@fountbox.com>") || d.Hash == "" {
@@ -344,24 +355,22 @@ func TestAJobsAnswerBecomesADraftWithItsBytes(t *testing.T) {
 		t.Fatalf("header %+v", view.ThreadHeader)
 	}
 	data, _ := json.Marshal(view.Entries)
-	if !strings.Contains(string(data), `"kind":"draft","content":"result","state":"pending","draftRev":1,"to":["dana@example.com"]`) {
+	if !strings.Contains(string(data), `"kind":"draft","content":"result","state":"sent","draftRev":1,"to":["dana@example.com"]`) {
 		t.Fatalf("the draft's view: %s", data)
 	}
 }
 
 // A crash after the post and before "sent" was written: the restarted
 // coordinator asks the edge, finds the send, and doesn't send again.
-func TestAnApprovedReplyIsSentOnceAcrossACrash(t *testing.T) {
+func TestAReplyIsSentOnceAcrossACrash(t *testing.T) {
 	r := newSendRig(t, modeNotify)
 	th, e := r.drafted()
 	r.pass()
 	th, _ = r.c.thread(anyDevice, r.w.ID, th.ID)
-	if res := r.approve(th, e, "op_ok", 1); !res.OK {
-		t.Fatalf("approve: %+v", res)
-	}
+	r.release(th, e)
 	d := r.draft(th.ID, e.ID)
-	if d.State != draftSent || d.Send == nil || d.Send.State != sendSending || d.Approval.Via != viaApp || d.Approval.Hash != d.Hash {
-		t.Fatalf("approved: %+v", d)
+	if d.State != draftSent || d.Send == nil || d.Send.State != sendSending || d.Approval != nil {
+		t.Fatalf("released: %+v", d)
 	}
 	r.store.arm()
 	r.pass()
@@ -395,9 +404,7 @@ func TestASendThatWillBeTriedAgainWakesTheLoopWhenDue(t *testing.T) {
 	r.send.mu.Lock()
 	r.send.unavailable = 1
 	r.send.mu.Unlock()
-	if res := r.approve(th, e, "op_ok", 1); !res.OK {
-		t.Fatalf("approve: %+v", res)
-	}
+	r.release(th, e)
 	r.pass()
 	d := r.draft(th.ID, e.ID)
 	if n := r.send.count(r.send.delivered, d.MessageID); n != 0 {
@@ -452,9 +459,7 @@ func TestAnInDoubtSendIsNeverResentUnderItsID(t *testing.T) {
 	r.send.mu.Lock()
 	r.send.doubtNext = true
 	r.send.mu.Unlock()
-	if res := r.approve(th, e, "op_ok", 1); !res.OK {
-		t.Fatalf("approve: %+v", res)
-	}
+	r.release(th, e)
 	first := r.draft(th.ID, e.ID).MessageID
 	r.pass()
 	r.pass()
@@ -468,58 +473,6 @@ func TestAnInDoubtSendIsNeverResentUnderItsID(t *testing.T) {
 	}
 	if len(r.send.sentTo("dana@example.com", "An email from Acme wasn't delivered")) != 1 {
 		t.Error("the owner wasn't told")
-	}
-	th, _ = r.c.thread(anyDevice, r.w.ID, th.ID)
-	raw, _ := json.Marshal(sendAgainArgs{SentID: d.SendID})
-	res, err := r.c.applyThreadOp(anyDevice, r.w.ID, th.ID, opEnvelope{OpID: "op_again", ThreadID: th.ID, BaseRevision: th.Revision, Kind: "sendAgain", Args: raw})
-	if err != nil || res.OK || res.Code != CodeMaybeSent {
-		t.Fatalf("sendAgain without duplicateOk: %+v %v", res, err)
-	}
-	raw, _ = json.Marshal(sendAgainArgs{SentID: d.SendID, DuplicateOK: true})
-	res, err = r.c.applyThreadOp(anyDevice, r.w.ID, th.ID, opEnvelope{OpID: "op_again2", ThreadID: th.ID, BaseRevision: th.Revision, Kind: "sendAgain", Args: raw})
-	if err != nil || !res.OK {
-		t.Fatalf("sendAgain with duplicateOk: %+v %v", res, err)
-	}
-	r.pass()
-	d = r.draft(th.ID, e.ID)
-	if d.MessageID == first || d.Send.State != sendSent || r.send.count(r.send.delivered, d.MessageID) != 1 {
-		t.Fatalf("the new attempt: %s %+v", d.MessageID, d.Send)
-	}
-	if n := r.send.count(r.send.posts, first); n != 1 {
-		t.Fatalf("the in-doubt ID was posted %d times", n)
-	}
-}
-
-func TestAStaleApprovalIsRefused(t *testing.T) {
-	r := newSendRig(t, modeNotify)
-	th, e := r.drafted()
-	if res := r.approve(th, e, "op_stale", 2); res.OK || res.Code != CodeDraftChanged {
-		t.Fatalf("draftRev 2: %+v", res)
-	}
-	raw, _ := json.Marshal(map[string]any{"draftId": e.ID, "draftRev": 1, "hash": strings.Repeat("0", 64)})
-	res, _ := r.c.applyThreadOp(anyDevice, r.w.ID, th.ID, opEnvelope{OpID: "op_hash", ThreadID: th.ID, BaseRevision: th.Revision, Kind: "approveDraft", Args: raw})
-	if res.OK || res.Code != CodeDraftChanged {
-		t.Fatalf("another hash: %+v", res)
-	}
-	// An approval from before a new email arrived is refused.
-	old := th.Revision
-	r.edge.deliver(r.mb, email{from: "dana@example.com", to: testWorkerAddr, inReplyTo: e.Draft.MessageID, subject: "Re: Q3 close"})
-	r.pass()
-	th, _ = r.c.thread(anyDevice, r.w.ID, th.ID)
-	th.Revision = old
-	if res := r.approve(th, e, "op_old", 1); res.OK || res.Code != CodeNewMailSince {
-		t.Fatalf("after new mail: %+v", res)
-	}
-	if d := r.draft(th.ID, e.ID); d.State != draftPending {
-		t.Fatalf("a refused approval changed the draft: %+v", d)
-	}
-	// An edited text is approved as the next draft_rev, with its own bytes.
-	th, _ = r.c.thread(anyDevice, r.w.ID, th.ID)
-	raw, _ = json.Marshal(map[string]any{"draftId": e.ID, "draftRev": 1, "text": "Reconciled, with one fix."})
-	res, _ = r.c.applyThreadOp(anyDevice, r.w.ID, th.ID, opEnvelope{OpID: "op_edit", ThreadID: th.ID, BaseRevision: th.Revision, Kind: "approveDraft", Args: raw})
-	d := r.draft(th.ID, e.ID)
-	if !res.OK || d.DraftRev != 2 || d.MessageID == e.Draft.MessageID || d.Approval.AgentTextHash == d.Approval.SentTextHash {
-		t.Fatalf("an edit: %+v %+v", res, d)
 	}
 }
 
@@ -574,43 +527,12 @@ func TestAnAccountNoticeGoesOncePerKey(t *testing.T) {
 	}
 }
 
-func TestAForwardedQuestionIsADraft(t *testing.T) {
-	r := newSendRig(t, modeNotify)
-	th, _ := r.drafted()
-	var draftID string
-	err := r.c.change(r.w.ID, anyDevice, func(tr *Tree) error {
-		th, err := loadThread(tr, th.ID)
-		if err != nil {
-			return err
-		}
-		rev := th.Revision + 1
-		qid, err := th.push(rev, time.Now(), threadEntry{Kind: entryQuestion, JobID: "j_q", Text: "Which quarter?"})
-		if err != nil {
-			return err
-		}
-		if draftID, err = r.c.questionDraft(tr, th, th.entry(qid), "dana@example.com", rev, time.Now()); err != nil {
-			return err
-		}
-		th.finish(rev, time.Now())
-		return saveThread(tr, th)
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	d := r.draft(th.ID, draftID)
-	if d.Content != draftContentQuestion || d.Text != "Which quarter?" || d.QuestionID == "" || d.Hash == "" {
-		t.Fatalf("draft %+v", d)
-	}
-}
-
 // Sends go through the mail loop's Service: under a generation they name it,
 // and the edge's fence lets them through.
 func TestASendNamesTheGeneration(t *testing.T) {
 	r := sendRigOn(t, genRig(t, MailConfig{Send: true}), modeNotify)
 	th, e := r.drafted()
-	if res := r.approve(th, e, "op_ok", 1); !res.OK {
-		t.Fatalf("approve: %+v", res)
-	}
+	r.release(th, e)
 	r.pass()
 	if !r.edge.coord.Mailbox(r.mb.MailboxID).Enrolled {
 		t.Fatal("the mailbox wasn't enrolled")
@@ -636,9 +558,7 @@ func TestAnEnrolledMailboxRefusesASendWithoutTheGeneration(t *testing.T) {
 	if err := r.edge.coord.Enroll(r.mb.MailboxID); err != nil {
 		t.Fatal(err)
 	}
-	if res := r.approve(th, e, "op_ok", 1); !res.OK {
-		t.Fatalf("approve: %+v", res)
-	}
+	r.release(th, e)
 	if err := r.c.runSends(context.Background(), r.w.ID); err != nil {
 		t.Fatal(err)
 	}

@@ -13,9 +13,12 @@ func TestMarkReadIsPerDeviceAndOutsideTheRevision(t *testing.T) {
 	defer srv.Close()
 	_, w := do(t, srv, "POST", "/v0/workers", `{"account":"acme"}`)
 	base := "/v0/workers/" + w["id"].(string)
-	_, res := do(t, srv, "POST", base+"/ops", `{"opId":"op_1","kind":"startThread","args":{"text":"Close Acme"}}`)
-	tid := res["threadId"].(string)
+	tid := startThread(t, c, Worker{ID: w["id"].(string)}, "op_1", "Close Acme").ThreadID
 	eventually(t, "the job runs", func() bool { return r.started() == 1 })
+	read := `{"opId":"op_0","threadId":"` + tid + `","kind":"markRead","args":{}}`
+	if code, res := do(t, srv, "POST", base+"/threads/"+tid+"/ops", read); code != 200 || res["ok"] != true {
+		t.Fatalf("markRead: %d %v", code, res)
+	}
 
 	unreadNow := func() bool {
 		t.Helper()
@@ -27,7 +30,7 @@ func TestMarkReadIsPerDeviceAndOutsideTheRevision(t *testing.T) {
 		return v["revision"].(float64)
 	}
 	if unreadNow() {
-		t.Fatal("a thread its own device started is unread")
+		t.Fatal("a thread its device read is unread")
 	}
 	r.release <- struct{}{}
 	eventually(t, "the job finishes", func() bool { return unreadNow() })

@@ -99,32 +99,29 @@ func TestRenderBodyListsOutputsAndTheLink(t *testing.T) {
 
 func TestOutputLinesSayWhatEachFileIs(t *testing.T) {
 	out := "jobs/j_1/outbox/"
-	saved := "jobs/j_1/drafts/d_1/2/memo.md"
 	d := &draftEntry{
-		Files: []string{out + "report.xlsx", out + "guide.md", out + "new.md", saved},
+		Files: []string{out + "report.xlsx", out + "guide.md", out + "new.md"},
 		FileHashes: map[string]string{
-			out + "report.xlsx": "h2", out + "guide.md": "g1", out + "new.md": "n1", saved: "m2",
+			out + "report.xlsx": "h2", out + "guide.md": "g1", out + "new.md": "n1",
 		},
 		Sources: map[string]outboxSource{
 			out + "report.xlsx": {Path: "threads/1 Q3/01 x/report.xlsx", SHA256: "h1"},
 			out + "guide.md":    {Path: "files/guide.md", SHA256: "g1", Same: true},
-			out + "memo.md":     {Path: "files/memo.md", SHA256: "m1", Same: true},
 		},
-		Edits: []draftEdit{{DraftRev: 2, From: out + "memo.md", Path: saved}},
 	}
-	names := []string{"report v2.xlsx", "guide.md", "new.md", "memo.md"}
+	names := []string{"report v2.xlsx", "guide.md", "new.md"}
 	got := d.outputLines(names)
-	want := []outputLine{{"report v2.xlsx", "changed"}, {"guide.md", "unchanged"}, {"new.md", "new"}, {"memo.md", "changed"}}
+	want := []outputLine{{"report v2.xlsx", "changed"}, {"guide.md", "unchanged"}, {"new.md", "new"}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("lines %v, want %v", got, want)
 	}
-	// What the job said changed replaces "changed" and "new", for a
-	// member's save too; an unchanged file stays unchanged.
+	// What the job said changed replaces "changed" and "new"; an unchanged
+	// file stays unchanged.
 	d.Summaries = map[string]string{
-		out + "report.xlsx": "Reconciled March.", out + "guide.md": "Tidied.", out + "new.md": "Listed the open items.", out + "memo.md": "Shortened it.",
+		out + "report.xlsx": "Reconciled March.", out + "guide.md": "Tidied.", out + "new.md": "Listed the open items.",
 	}
 	got = d.outputLines(names)
-	want = []outputLine{{"report v2.xlsx", "Reconciled March."}, {"guide.md", "unchanged"}, {"new.md", "Listed the open items."}, {"memo.md", "Shortened it."}}
+	want = []outputLine{{"report v2.xlsx", "Reconciled March."}, {"guide.md", "unchanged"}, {"new.md", "Listed the open items."}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("lines with summaries %v, want %v", got, want)
 	}
@@ -141,7 +138,7 @@ func TestOutputsAreVersionNamedOnTheirThread(t *testing.T) {
 	th := &threadRecord{Entries: []threadEntry{
 		sent("d_1", map[string]string{"jobs/j_1/outbox/Q3 report.xlsx": "h1", "jobs/j_1/outbox/README": "r1"}),
 		sent("d_2", map[string]string{"jobs/j_2/outbox/q3 REPORT.xlsx": "h2"}),
-		{ID: "d_3", Kind: entryDraft, Draft: &draftEntry{State: draftDiscarded, Files: []string{"jobs/j_3/outbox/Q3 report.xlsx"}, FileHashes: map[string]string{"jobs/j_3/outbox/Q3 report.xlsx": "h3"}}},
+		{ID: "d_3", Kind: entryDraft, Draft: &draftEntry{State: "discarded", Files: []string{"jobs/j_3/outbox/Q3 report.xlsx"}, FileHashes: map[string]string{"jobs/j_3/outbox/Q3 report.xlsx": "h3"}}},
 		{ID: "d_4", Kind: entryDraft, Draft: &draftEntry{State: draftPending}},
 		sent("d_5", map[string]string{"jobs/j_5/outbox/Q3 report.xlsx": "h5"}),
 	}}
@@ -271,10 +268,7 @@ func TestAnAgentsReplyListsItsOutputsUntilRead(t *testing.T) {
 func TestOnlyTurnsAskedForInFountAreFromApp(t *testing.T) {
 	c := &Coordinator{cfg: Config{JobConfig: json.RawMessage(`{"model":"m"}`)}}
 	th := &threadRecord{ID: "thr_1", SessionID: "ses_1"}
-	_, spec, err := c.noteJob(th, "Add the totals", false)
-	if err != nil || !spec.FromApp {
-		t.Fatalf("a note's job %+v %v", spec, err)
-	}
+	spec := JobSpec{ThreadID: th.ID, SessionID: th.SessionID, Instruction: "Add the totals", Config: c.cfg.JobConfig, FromApp: true}
 	job, _ := spec.runnerJob()
 	var file map[string]any
 	if err := json.Unmarshal(job, &file); err != nil || file["fromApp"] != true {

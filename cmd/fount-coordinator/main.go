@@ -39,8 +39,8 @@
 // starts and stops team runners (fount-infra docs/TEAM_RUNNERS.md).
 //
 // --job-config is the model settings, a JSON object passed to the runner
-// unread, of every job a thread operation (startThread, sendNote) starts: the
-// coordinator builds those jobs itself: a file, or the object itself when it
+// unread, of every job the coordinator builds itself (an email's, and a
+// question's resume): a file, or the object itself when it
 // starts with `{`, as a Tinfoil deploy can't ship a file. Without it they are
 // refused with NO_MODEL.
 //

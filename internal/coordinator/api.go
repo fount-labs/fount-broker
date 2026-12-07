@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"strconv"
-	"time"
 )
 
 // Handler is the coordinator's dev API. It has no client authentication, so it
@@ -28,7 +27,7 @@ import (
 //	GET  /v0/workers/{id}/threads         the worker's threads, newest first
 //	GET  /v0/workers/{id}/threads/{tid}   a thread's display form; ?since=N, what changed after N
 //	POST /v0/workers/{id}/threads/{tid}/ops  a thread operation (threadops.go)
-//	POST /v0/workers/{id}/ops             a worker operation: startThread
+//	POST /v0/workers/{id}/ops             a worker operation: a setting
 //	PUT  /v0/workers/{id}/mail            {mailbox, requesters?}: the address and its keys, until A
 //	GET  /v0/workers/{id}/mail            the worker's mail settings, without keys
 func (c *Coordinator) Handler() http.Handler {
@@ -36,6 +35,9 @@ func (c *Coordinator) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v0/workers", a.createWorker)
 	mux.HandleFunc("PUT /v0/workers/{id}/mail", a.putMailbox)
+	// Jobs are asked for by email alone (email-only-agents.md C3); the dev
+	// API queues one directly, for tests.
+	mux.HandleFunc("POST /v0/workers/{id}/jobs", a.enqueue)
 	a.routes(mux, "/v0")
 	return c.serving(mux)
 }
@@ -128,14 +130,11 @@ func (a *api) routes(mux router, prefix string) {
 	mux.HandleFunc("DELETE "+prefix+"/workers/{id}/root/files/{path...}", a.deleteFile)
 	mux.HandleFunc("GET "+prefix+"/workers/{id}/files", a.listFiles)
 	mux.HandleFunc("GET "+prefix+"/workers/{id}/files/{path...}", a.getFile)
-	mux.HandleFunc("POST "+prefix+"/workers/{id}/jobs", a.enqueue)
 	mux.HandleFunc("GET "+prefix+"/jobs/{id}", a.getJob)
 	mux.HandleFunc("GET "+prefix+"/workers/{id}/threads", a.listThreads)
 	mux.HandleFunc("GET "+prefix+"/workers/{id}/threads/{tid}", a.getThread)
 	mux.HandleFunc("POST "+prefix+"/workers/{id}/threads/{tid}/ops", a.threadOp)
-	mux.HandleFunc("PUT "+prefix+"/workers/{id}/threads/{tid}/drafts/{draft}/files/{path...}", a.saveDraftFile)
 	mux.HandleFunc("POST "+prefix+"/workers/{id}/ops", a.workerOp)
-	mux.HandleFunc("PUT "+prefix+"/workers/{id}/uploads/{name}", a.upload)
 	mux.HandleFunc("GET "+prefix+"/workers/{id}/mail", a.getMail)
 	mux.HandleFunc("GET "+prefix+"/workers/{id}/export", a.exportWorker)
 }
@@ -454,7 +453,6 @@ func (a *api) getThread(rw http.ResponseWriter, r *http.Request) {
 		fail(rw, statusOf(err), err)
 		return
 	}
-	hideExpiredClaims(th, time.Now())
 	if since != nil {
 		reply(rw, http.StatusOK, th.changes(*since))
 		return

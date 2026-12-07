@@ -174,9 +174,6 @@ func TestAReplyWithoutSignOffIsSentByTheAgent(t *testing.T) {
 		t.Fatalf("notices %v", notices)
 	}
 	r.c.view(r.w.ID, anyDevice, func(tr *Tree) error {
-		if tr.Has(signoffDir + d.SendID + ".json") {
-			t.Error("a sign-off record for a reply no one approved")
-		}
 		rec, err := loadSend(tr, d.SendID)
 		if err != nil || !rec.Agent || rec.Approval != nil || rec.State != sendSent {
 			t.Errorf("record %+v %v", rec, err)

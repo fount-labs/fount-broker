@@ -337,11 +337,3 @@ func (t *Tree) noteTakenAway(path string, data []byte) error {
 	}
 	return nil
 }
-
-// dropAsks cancels a draft's approval emails, which the vault counts.
-func dropAsks(t *Tree, d *draftEntry) {
-	if d.Ask != nil || len(d.Asks) > 0 {
-		t.countChange()
-	}
-	d.Ask, d.Asks = nil, nil
-}

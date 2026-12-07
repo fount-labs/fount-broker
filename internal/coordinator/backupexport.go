@@ -55,7 +55,7 @@ var exportMove = []struct{ from, to string }{
 // exportPath is where the tree's path p goes, or "" when it's left out.
 func exportPath(p string) string {
 	switch {
-	case p == mailboxPath, strings.HasPrefix(p, prefixIndex), strings.HasPrefix(p, threadsDir), strings.HasPrefix(p, prefixUploads):
+	case p == mailboxPath, strings.HasPrefix(p, prefixIndex), strings.HasPrefix(p, threadsDir), strings.HasPrefix(p, "uploads/"):
 		// The mailbox has keys; threads are written as views; uploads no
 		// note took are nobody's yet.
 		return ""

@@ -113,47 +113,6 @@ func TestAJobGetsTheWorkersWebRuleAndTheThreadsPages(t *testing.T) {
 		t.Fatalf("view %+v", v)
 	}
 
-	// It's never forwarded.
-	if _, err := c.applyThreadOp(anyDevice, w.ID, tid, opEnvelope{OpID: "op_fwd", ThreadID: tid, BaseRevision: th.Revision, Kind: "forwardQuestion", Args: json.RawMessage(`{"questionId":"` + q.ID + `","questionRev":` + jsonUint(q.Rev) + `,"to":"dana@example.com"}`)}); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("forwarding a fetch question: %v", err)
-	}
-
-	// Approving resumes the job with the page allowed; any text is ignored.
-	res := threadOp(t, c, w, tid, "op_ok", th.Revision, "answerQuestion", answerArgs(q, "sure"))
-	if !res.OK {
-		t.Fatalf("approve: %+v", res)
-	}
-	waitThread(t, c, w, tid, "the resumed turn", func(th *threadRecord) bool { return th.Status == StatusIdle })
-	resumed, rule := r.job(1)
-	if string(resumed.Resume.Answer) != `{"approved":true}` || resumed.Resume.WaitID != "call_9" {
-		t.Fatalf("resume %+v", resumed.Resume)
-	}
-	if !slices.Contains(rule.URLs, "https://unseen.example/rates?y=2026") || !slices.Contains(rule.URLs, "https://irs.gov/") {
-		t.Fatalf("the resumed job's pages %q", rule.URLs)
-	}
-}
-
-func jsonUint(n uint64) string {
-	b, _ := json.Marshal(n)
-	return string(b)
-}
-
-func TestTurningAFetchDownResumesToldNo(t *testing.T) {
-	c, r, w := newWebCoordinator(t)
-	tid := startThread(t, c, w, "op_start", "Rates please").ThreadID
-	th := waitThread(t, c, w, tid, "the fetch question", func(th *threadRecord) bool { return th.Status == StatusWaiting })
-	q := th.Entries[len(th.Entries)-1]
-	if res := threadOp(t, c, w, tid, "op_no", th.Revision, "dismissQuestion", map[string]any{"questionId": q.ID, "questionRev": q.Rev}); !res.OK {
-		t.Fatalf("dismiss: %+v", res)
-	}
-	waitThread(t, c, w, tid, "the resumed turn", func(th *threadRecord) bool { return th.Status == StatusIdle })
-	resumed, rule := r.job(1)
-	if string(resumed.Resume.Answer) != `{"approved":false}` {
-		t.Fatalf("resume %s", resumed.Resume.Answer)
-	}
-	if slices.Contains(rule.URLs, "https://unseen.example/rates?y=2026") {
-		t.Fatal("a page turned down was allowed")
-	}
 }
 
 func TestAnEmailedReplyNeverApprovesAFetch(t *testing.T) {
@@ -303,7 +262,7 @@ func TestThreadPagesTakeMembersOwnWordsAndTheInstructions(t *testing.T) {
 		signed("dana@example.com", "needs_confirmation", "https://confirm.example/", true),
 		signed("dana@example.com", verdictApproval, "https://approval.example/", true),
 		{Kind: entryMail, Mail: &mailEntry{Sender: "dana@example.com", Verdict: "request", Instruction: "https://unsigned.example/", Own: true}},
-		{Kind: entryMail, Mail: &mailEntry{Sender: "dana@example.com", Signer: "example.com", Verdict: "request", Held: heldRun, Instruction: "https://run.example/", Own: true}},
+		{Kind: entryMail, Mail: &mailEntry{Sender: "dana@example.com", Signer: "example.com", Verdict: "request", Held: "run", Instruction: "https://run.example/", Own: true}},
 		{Kind: entryMail, Mail: &mailEntry{Sender: "dana@example.com", Signer: "example.com", Verdict: "request", CheckError: true, Instruction: "https://checkerror.example/", Own: true}},
 		{Kind: entryMail},
 	}}
@@ -336,4 +295,9 @@ func TestInstructionTextIsBoundedAtASpace(t *testing.T) {
 	if got := instructionText(b); len(got) > maxInstructionScan || strings.Contains(got, "cut.example") {
 		t.Fatalf("%d bytes, ends %q", len(got), got[len(got)-20:])
 	}
+}
+
+func jsonUint(n uint64) string {
+	b, _ := json.Marshal(n)
+	return string(b)
 }

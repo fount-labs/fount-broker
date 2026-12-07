@@ -57,8 +57,8 @@ type threadRecord struct {
 	Schema   int    `json:"schema"`
 	ID       string `json:"id"`
 	WorkerID string `json:"workerId"`
-	// Origin is "app", a thread started by startThread, or "mail", one an
-	// email started (mailthread.go).
+	// Origin is "mail", one an email started (mailthread.go), or "app", one
+	// started in Fount before work was asked for by email alone.
 	Origin string `json:"origin"`
 	// Handle is the thread's reply-token handle, once it has one, and
 	// Participants the requesters on a mail thread.
@@ -88,9 +88,6 @@ type threadRecord struct {
 	// before one setting per worker also hold replyMode and modeSet, which
 	// are no longer read.
 	reply *replySettings
-	// recipients is who a reply on it would go to (replyRecipients), for
-	// its turns' canDraftReply; withReply fills it in.
-	recipients []string
 	// sources is, by job ID, the given file each of its outbox files is a
 	// copy of (keepOutboxSources), for its turn's outputs; withSources fills
 	// it in.
@@ -124,8 +121,8 @@ type threadEntry struct {
 	At   time.Time `json:"at"`
 	Kind string    `json:"kind"`
 	// A note's author and text, and the job it started; with files, its
-	// message folder in the thread and the files' worker-root paths
-	// (noteuploads.go).
+	// message folder in the thread and the files' worker-root paths. Notes
+	// are from before work was asked for by email alone.
 	Device string   `json:"device,omitempty"`
 	Text   string   `json:"text,omitempty"`
 	Folder string   `json:"folder,omitempty"`
@@ -183,8 +180,7 @@ type threadJob struct {
 
 func (j threadJob) unfinished() bool { return j.State == JobQueued || j.State == JobRunning }
 
-func threadPath(id string) string    { return threadsDir + id + ".json" }
-func threadOpsPath(id string) string { return threadsDir + id + ".ops.json" }
+func threadPath(id string) string { return threadsDir + id + ".json" }
 
 func loadThread(t *Tree, id string) (*threadRecord, error) {
 	if checkID("thread", id) != nil {
@@ -624,10 +620,6 @@ type turnView struct {
 	// release the coordinator verified its runner runs. Absent for a turn
 	// that ended before the coordinator kept it.
 	Enclave *RunnerEnclave `json:"enclave,omitempty"`
-	// CanDraftReply says draftReply can make this turn's email: it ended
-	// with an answer, was asked for in Fount, has no reply draft, and the
-	// thread has a requester to reply to.
-	CanDraftReply bool `json:"canDraftReply,omitempty"`
 }
 
 type attachmentView struct {
@@ -669,20 +661,11 @@ func (th *threadRecord) header() ThreadHeader {
 	}
 }
 
-// withReply reads the worker's reply settings into th, for its header, and
-// who a reply would go to, for its turns.
+// withReply reads the worker's reply settings into th, for its header.
 func (c *Coordinator) withReply(t *Tree, th *threadRecord) error {
 	rs, err := loadReplySettings(t)
 	th.reply = rs
-	if err != nil {
-		return err
-	}
-	mailable, err := c.treeMailable(t, th.WorkerID)
-	if err != nil {
-		return err
-	}
-	th.recipients = th.replyRecipients(mailable)
-	return nil
+	return err
 }
 
 // withSources reads, for each turn with outputs, the given files they are
@@ -743,7 +726,6 @@ func (th *threadRecord) display(since uint64) []DisplayEntry {
 			head.Kind = "agent-turn"
 			v := turnView{
 				entryHead: head, JobID: e.JobID, Steps: e.Steps, Text: e.Text, Live: e.State == turnLive, Queued: e.Queued, Enclave: e.Enclave,
-				CanDraftReply: len(th.recipients) > 0 && th.draftable(e) == nil,
 			}
 			if v.Steps == nil {
 				v.Steps = []workStep{}

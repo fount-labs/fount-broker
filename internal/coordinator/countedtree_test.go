@@ -96,29 +96,6 @@ func TestAChangeThatTakesAwayIsCountedBeforeItIsAcknowledged(t *testing.T) {
 	}
 }
 
-// Discarding a draft is counted; setReplyMode, whose mode is ignored, is
-// counted only when it changes the notice owner.
-func TestDiscardingADraftIsCounted(t *testing.T) {
-	r := newCountedRig(t)
-	s := sendRigOn(t, r.mailRig, modeFull)
-	th, e := s.drafted()
-	before := r.v.count().Count
-	if res := r.threadOp(s.w.ID, th.ID, "op_discard", "discardDraft", map[string]string{"draftId": e.ID}); !res.OK {
-		t.Fatalf("discardDraft: %+v", res)
-	}
-	if got := r.v.count().Count; got != before+1 {
-		t.Fatalf("discarding left the vault at %d, from %d", got, before)
-	}
-	a := replyArgs(modeNotify, "dana@example.com")
-	a.BaseRevision = 1
-	if res := r.workerOp(s.w.ID, "op_default", "setReplyMode", a); !res.OK {
-		t.Fatalf("setReplyMode: %+v", res)
-	}
-	if got := r.v.count().Count; got != before+1 {
-		t.Fatalf("an old Desktop's notify moved the vault to %d, from %d", got, before)
-	}
-}
-
 // The mail ledger's progress is counted, at most once every
 // ledgerCountEvery, by the mail loop.
 func TestTheMailLedgersProgressIsCounted(t *testing.T) {

@@ -99,149 +99,7 @@ func askedThread(t *testing.T, c *Coordinator, w Worker) (*threadRecord, threadE
 	return th, q
 }
 
-func answerArgs(q threadEntry, text string) map[string]any {
-	return map[string]any{"questionId": q.ID, "questionRev": q.Rev, "text": text}
-}
-
-func TestAnAnswerResumesTheSavedSession(t *testing.T) {
-	c, r, w := newQuestionCoordinator(t)
-	th, q := askedThread(t, c, w)
-
-	res := threadOp(t, c, w, th.ID, "op_a", th.Revision, "answerQuestion", answerArgs(q, "April"))
-	if !res.OK || len(res.EntryIDs) != 1 || res.EntryIDs[0] != q.ID {
-		t.Fatalf("answer: %+v", res)
-	}
-	th = waitThread(t, c, w, th.ID, "the resumed turn", func(th *threadRecord) bool { return th.Status == StatusIdle })
-	if got := kinds(th); got != "note turn:done question:answered turn:done" {
-		t.Fatalf("entries %s", got)
-	}
-	resumed := r.job(1)
-	if resumed.SessionID != th.SessionID || resumed.SessionID != r.job(0).SessionID || resumed.Prompt != "" || resumed.Message != "" {
-		t.Errorf("the resumed job %+v", resumed)
-	}
-	if resumed.Resume == nil || resumed.Resume.WaitID != "call_7" || string(resumed.Resume.Answer) != `{"answers":{"0":"April"}}` {
-		t.Errorf("the resume %+v", resumed.Resume)
-	}
-	answered := th.entry(q.ID)
-	if a := answered.Answer; a == nil || a.Via != viaApp || a.Text != "April" || a.JobID != th.Entries[3].JobID || a.Skipped {
-		t.Errorf("the answer %+v", answered.Answer)
-	}
-
-	// Drawn as Desktop's Question with its answer.
-	view, _ := json.Marshal(th.view())
-	var drawn struct {
-		Entries []map[string]any `json:"entries"`
-	}
-	json.Unmarshal(view, &drawn)
-	question := drawn.Entries[2]
-	answer, _ := question["answer"].(map[string]any)
-	if question["state"] != "answered" || answer["by"] != "You" || answer["via"] != "app" || answer["text"] != "April" {
-		t.Errorf("drawn %v", question)
-	}
-}
-
-func TestTheFirstAnswerWins(t *testing.T) {
-	c, r, w := newQuestionCoordinator(t)
-	th, q := askedThread(t, c, w)
-	if res := threadOp(t, c, w, th.ID, "op_a", th.Revision, "answerQuestion", answerArgs(q, "April")); !res.OK {
-		t.Fatalf("first: %+v", res)
-	}
-	// A retry of the first is its first answer.
-	if res := threadOp(t, c, w, th.ID, "op_a", th.Revision, "answerQuestion", answerArgs(q, "April")); !res.OK {
-		t.Errorf("retry: %+v", res)
-	}
-	for kind, args := range map[string]any{
-		"answerQuestion":  answerArgs(q, "May"),
-		"dismissQuestion": map[string]any{"questionId": q.ID, "questionRev": q.Rev},
-	} {
-		res := threadOp(t, c, w, th.ID, "op_"+kind, th.Revision, kind, args)
-		if res.OK || res.Code != CodeAlreadyAnswered || res.Detail["via"] != "app" {
-			t.Errorf("%s after an answer: %+v", kind, res)
-		}
-	}
-	waitThread(t, c, w, th.ID, "the resumed turn", func(th *threadRecord) bool { return th.Status == StatusIdle })
-	// An emailed answer after it is a reply, not an answer.
-	var spec *JobSpec
-	err := c.change(w.ID, anyDevice, func(tr *Tree) error {
-		th, err := loadThread(tr, th.ID)
-		if err != nil {
-			return err
-		}
-		th.Participants = []string{"owner@client.example"}
-		spec, err = c.answerByMail(th, "owner@client.example", "May", "jm_e1", th.Revision+1, time.Now())
-		return err
-	})
-	if err != nil || spec != nil {
-		t.Errorf("an emailed answer after the app's: %v %+v", err, spec)
-	}
-	if r.count() != 2 {
-		t.Errorf("%d jobs ran, want the question's and one resume", len(r.jobs))
-	}
-}
-
-func TestAStaleQuestionRevisionIsRefused(t *testing.T) {
-	c, _, w := newQuestionCoordinator(t)
-	th, q := askedThread(t, c, w)
-	stale := answerArgs(q, "April")
-	stale["questionRev"] = q.Rev - 1
-	res := threadOp(t, c, w, th.ID, "op_a", th.Revision, "answerQuestion", stale)
-	if res.OK || res.Code != CodeQuestionChanged || res.Revision != th.Revision {
-		t.Errorf("a stale questionRev: %+v", res)
-	}
-	if got := readThread(t, c, w, th.ID); got.Revision != th.Revision || got.entry(q.ID).State != questionOpen {
-		t.Errorf("a refused answer changed the thread: %s", kinds(got))
-	}
-	// Without one, or with another kind's field, the operation is malformed.
-	for _, args := range []string{
-		`{"questionId":"` + q.ID + `","text":"April"}`,
-		`{"questionId":"` + q.ID + `","questionRev":1,"text":"April","to":"x@y.example"}`,
-	} {
-		_, err := c.applyThreadOp(anyDevice, w.ID, th.ID, opEnvelope{OpID: "op_b", ThreadID: th.ID, Kind: "answerQuestion", Args: json.RawMessage(args)})
-		if !errors.Is(err, ErrInvalid) {
-			t.Errorf("%s: %v", args, err)
-		}
-	}
-	if res := threadOp(t, c, w, th.ID, "op_c", th.Revision, "answerQuestion", answerArgs(q, "  ")); res.Code != CodeEmptyText {
-		t.Errorf("an empty answer: %+v", res)
-	}
-	form := answerArgs(q, "April")
-	form["answer"] = map[string]any{"answers": map[string]any{}}
-	if res := threadOp(t, c, w, th.ID, "op_d", th.Revision, "answerQuestion", form); res.Code != CodeEmptyText {
-		t.Errorf("a form that answers nothing: %+v", res)
-	}
-}
-
-func TestAFormAnswerIsPassedOn(t *testing.T) {
-	c, r, w := newQuestionCoordinator(t)
-	th, q := askedThread(t, c, w)
-	form := answerArgs(q, "April, with a note")
-	form["answer"] = map[string]any{"answers": map[string]any{"0": "April"}, "annotations": map[string]any{"0": map[string]any{"notes": "the second one"}}}
-	if res := threadOp(t, c, w, th.ID, "op_a", th.Revision, "answerQuestion", form); !res.OK {
-		t.Fatalf("answer: %+v", res)
-	}
-	waitThread(t, c, w, th.ID, "the resumed turn", func(th *threadRecord) bool { return th.Status == StatusIdle })
-	if got := string(r.job(1).Resume.Answer); got != `{"annotations":{"0":{"notes":"the second one"}},"answers":{"0":"April"}}` {
-		t.Errorf("the resume's answer %s", got)
-	}
-}
-
-func TestADismissalResumesWithNoAnswers(t *testing.T) {
-	c, r, w := newQuestionCoordinator(t)
-	th, q := askedThread(t, c, w)
-	res := threadOp(t, c, w, th.ID, "op_d", th.Revision, "dismissQuestion", map[string]any{"questionId": q.ID, "questionRev": q.Rev})
-	if !res.OK {
-		t.Fatalf("dismiss: %+v", res)
-	}
-	th = waitThread(t, c, w, th.ID, "the resumed turn", func(th *threadRecord) bool { return th.Status == StatusIdle })
-	if a := th.entry(q.ID).Answer; a == nil || !a.Skipped {
-		t.Errorf("the dismissal %+v", a)
-	}
-	if rs := r.job(1).Resume; rs == nil || rs.WaitID != "call_7" || string(rs.Answer) != `{"answers":{}}` {
-		t.Errorf("the resume %+v", rs)
-	}
-}
-
-func TestAnEmailedAnswerResumesTheSession(t *testing.T) {
+func TestAnEmailedAnswerResumesTheSessionAndTheFirstWins(t *testing.T) {
 	c, r, w := newQuestionCoordinator(t)
 	th, q := askedThread(t, c, w)
 	var spec *JobSpec
@@ -280,74 +138,23 @@ func TestAnEmailedAnswerResumesTheSession(t *testing.T) {
 	if rs := r.job(1).Resume; rs == nil || rs.WaitID != "call_7" || !strings.Contains(string(rs.Answer), "2026-11-19-e_1") {
 		t.Errorf("the resume %+v", rs)
 	}
-	res := threadOp(t, c, w, th.ID, "op_a", th.Revision, "answerQuestion", answerArgs(*th.entry(q.ID), "May"))
-	if res.Code != CodeAlreadyAnswered || res.Detail["via"] != "email" || res.Detail["by"] != "lee@client.example" {
-		t.Errorf("an answer in the app after the email's: %+v", res)
-	}
-}
-
-func TestANoteClosesTheQuestion(t *testing.T) {
-	c, r, w := newQuestionCoordinator(t)
-	th, q := askedThread(t, c, w)
-	if res := threadOp(t, c, w, th.ID, "op_n", th.Revision, "sendNote", noteArgs{Text: "Use May instead"}); !res.OK {
-		t.Fatalf("note: %+v", res)
-	}
-	th = waitThread(t, c, w, th.ID, "the note's turn", func(th *threadRecord) bool { return r.count() == 2 && th.Status != StatusWorking })
-	if th.entry(q.ID).State != questionClosed {
-		t.Fatalf("entries %s", kinds(th))
-	}
-	if r.job(1).Resume != nil || r.job(1).Prompt != "Use May instead" {
-		t.Errorf("the note's job %+v", r.job(1))
-	}
-	if res := threadOp(t, c, w, th.ID, "op_a", th.Revision, "answerQuestion", answerArgs(q, "April")); res.Code != CodeQuestionClosed {
-		t.Errorf("answering a closed question: %+v", res)
-	}
-}
-
-func TestAReviewerAnswersAndANonMemberCant(t *testing.T) {
-	f := newTeamFixture(t)
-	f.c.cfg.JobConfig = json.RawMessage(`{"model":"m"}`)
-	f.tt.update("m_reviewer", func(m *ListMember) { m.Workers = []string{f.w1.ID} })
-	if err := f.tt.push(f.owner, "acme", nil); err != nil {
-		t.Fatal(err)
-	}
-	stranger := newTestDevice(t)
-	const tid = "thr_0123456789abcdef01234567"
-	var qid string
-	err := f.c.change(f.w1.ID, anyDevice, func(tr *Tree) error {
-		now := time.Now().UTC()
-		th := &threadRecord{Schema: threadSchema, ID: tid, WorkerID: f.w1.ID, Origin: "app", SessionID: "ses_1", Subject: "Close", Entries: []threadEntry{}, Jobs: []threadJob{}}
-		var err error
-		if qid, err = th.push(1, now, threadEntry{Kind: entryQuestion, State: questionOpen, WaitID: "call_7", Text: "Which month?"}); err != nil {
+	// The first answer wins: a later one is a reply, not an answer.
+	if err := c.change(w.ID, anyDevice, func(tr *Tree) error {
+		th, err := loadThread(tr, th.ID)
+		if err != nil {
 			return err
 		}
-		th.finish(1, now)
-		return saveThread(tr, th)
-	})
-	if err != nil {
+		spec, err := c.answerByMail(th, "lee@client.example", "May", mailJobID("e_2"), th.Revision+1, time.Now())
+		if spec != nil {
+			t.Errorf("a second answer: %+v", spec)
+		}
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
-	body := `{"opId":"op_a","threadId":"` + tid + `","baseRevision":1,"kind":"answerQuestion","args":{"questionId":"` + qid + `","questionRev":1,"text":"April"}}`
-	path := "/v1/workers/" + f.w1.ID + "/threads/" + tid + "/ops"
-	if code, out := do(t, f.api(t, stranger, "eve"), "POST", path, body); code != 404 {
-		t.Errorf("a non-member: %d %v", code, out)
+	if r.count() != 2 {
+		t.Errorf("%d jobs ran, want the question's and one resume", r.count())
 	}
-	code, out := do(t, f.api(t, f.reviewer, "maria"), "POST", path, body)
-	if code != 200 || out["ok"] != true {
-		t.Fatalf("the reviewer: %d %v", code, out)
-	}
-	th, err := f.c.thread(anyDevice, f.w1.ID, tid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if a := th.entry(qid).Answer; a == nil || a.Device != f.reviewer.id() {
-		t.Errorf("the answer %+v", a)
-	}
-	// The resume runs to its end before the test's folders go.
-	eventually(t, "the resumed job's end", func() bool {
-		th, err := f.c.thread(anyDevice, f.w1.ID, tid)
-		return err == nil && th.Status != StatusWorking
-	})
 }
 
 func TestAResumeSpecIsChecked(t *testing.T) {

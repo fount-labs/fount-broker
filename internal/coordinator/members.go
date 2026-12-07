@@ -29,13 +29,11 @@ var opRoles = map[string]Role{
 	"DELETE /workers/{id}/root/files/{path...}": RoleAdmin,
 	"GET /workers/{id}/files":                   RoleReviewer,
 	"GET /workers/{id}/files/{path...}":         RoleReviewer,
-	"POST /workers/{id}/jobs":                   RoleAdmin,
 	"GET /jobs/{id}":                            RoleReviewer,
 	"GET /workers/{id}/threads":                 RoleReviewer,
 	"GET /workers/{id}/threads/{tid}":           RoleReviewer,
 	"POST /workers/{id}/threads/{tid}/ops":      RoleReviewer,
 	"POST /workers/{id}/ops":                    RoleReviewer,
-	"PUT /workers/{id}/uploads/{name}":          RoleReviewer,
 	"GET /workers/{id}/mail":                    RoleReviewer,
 	"PUT /workers/{id}/mail":                    RoleAdmin,
 	"POST /teams":                               roleCaller,
@@ -62,29 +60,14 @@ var opRoles = map[string]Role{
 	"POST /teams/{team}/billing-statement": roleCaller,
 	"POST /teams/{team}/billing-refresh":   roleCaller,
 
-	// A thread's work: any member who reaches the worker.
-	"startThread":     RoleReviewer,
-	"sendNote":        RoleReviewer,
-	"cancelJob":       RoleReviewer,
-	"approveDraft":    RoleReviewer,
-	"discardDraft":    RoleReviewer,
-	"sendAgain":       RoleReviewer,
-	"draftReply":      RoleReviewer,
-	"keepFileAsCopy":  RoleReviewer,
-	"redoOnLatest":    RoleReviewer,
-	"answerQuestion":  RoleReviewer,
-	"dismissQuestion": RoleReviewer,
-	"forwardQuestion": RoleReviewer,
-	"markRead":        RoleReviewer,
-	"claimDraft":      RoleReviewer,
-	"releaseClaim":    RoleReviewer,
+	// A thread's reading: any member who reaches the worker. Its work is
+	// asked for by email alone (email-only-agents.md C3).
+	"markRead": RoleReviewer,
 
 	// What leaves by email and to whom: the worker's settings.
 	"setReplyMode": RoleAdmin,
 	"setWebAccess": RoleAdmin,
 	"setPaused":    RoleAdmin,
-
-	"PUT /workers/{id}/threads/{tid}/drafts/{draft}/files/{path...}": RoleReviewer,
 }
 
 // opRole is the role an operation kind or route needs; ok is false for one

@@ -52,7 +52,7 @@ func isMailWorkerOp(kind string) bool {
 }
 
 // applyMailWorkerOp checks and applies a worker operation on the mail
-// settings, logged with startThread's for retries.
+// settings, logged with the worker's other operations for retries.
 func (c *Coordinator) applyMailWorkerOp(device, workerID string, env workerOpEnvelope) (OpResult, error) {
 	if err := checkID("op", env.OpID); err != nil {
 		return OpResult{}, err

@@ -317,9 +317,7 @@ func TestAHeldReplyIsApprovedWithoutCredits(t *testing.T) {
 	r.c.mu.Unlock()
 	r.pass()
 	th, _ = r.c.thread(anyDevice, r.w.ID, th.ID)
-	if res := r.approve(th, e, "op_ok", 1); !res.OK {
-		t.Fatalf("approve: %+v", res)
-	}
+	r.release(th, e)
 	r.pass()
 	if d := r.draft(th.ID, e.ID); r.send.count(r.send.delivered, d.MessageID) != 1 {
 		t.Fatalf("not sent: %+v", d)

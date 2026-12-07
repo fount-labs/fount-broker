@@ -2,6 +2,7 @@ package coordinator
 
 import (
 	"cmp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -110,4 +111,18 @@ func questionText(q *threadEntry) string {
 	}
 	b.WriteString("\nReply to this email to answer. Your answer goes back to the email agent.\n")
 	return b.String()
+}
+
+// newestMailFrom is the newest email on th from address, signed by its
+// domain, which an approval email to address answers, or nil. An unsigned
+// one may be anyone's, whose Subject and References the approval email
+// would otherwise carry.
+func (th *threadRecord) newestMailFrom(address string) *mailEntry {
+	for _, e := range slices.Backward(th.Entries) {
+		if e.Kind == entryMail && e.Mail != nil && e.Mail.MessageID != "" && strings.EqualFold(strings.TrimSpace(e.Mail.Sender), address) &&
+			e.Mail.Signed != "" && strings.EqualFold(e.Mail.Signed, domainOf(address)) {
+			return e.Mail
+		}
+	}
+	return nil
 }
