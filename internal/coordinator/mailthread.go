@@ -43,11 +43,6 @@ type mailEntry struct {
 	// folder has only message.eml.
 	Instruction string `json:"instruction,omitempty"`
 	Unread      bool   `json:"unread,omitempty"`
-	// Own says Instruction is the sender's own words: intake split them
-	// from any forward, quoted reply or attached email and was certain of
-	// the split (message-format.md §3.3, instructionSource "owner"). A
-	// member's own words name pages a job may fetch (webaccess.go).
-	Own bool `json:"own,omitempty"`
 	// Intake is "pending" from when it was run until its job is queued, then
 	// "queued" (mailintake.go). JobID is that job's.
 	Intake string `json:"intake,omitempty"`

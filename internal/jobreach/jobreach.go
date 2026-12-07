@@ -6,8 +6,8 @@
 // fount.feedback_report, …):
 //
 //   - an agent job: its model route's destination, tinfoil.convert_file for
-//     the pages ferrules couldn't OCR, and the web its rule allows
-//     (tinfoil.websearch with search or fetch, tinfoil.webfetch with fetch);
+//     the pages ferrules couldn't OCR, and tinfoil.websearch when its web
+//     rule is search (never tinfoil.webfetch: jobs don't fetch pages);
 //   - the index step: tinfoil.convert_file;
 //   - an agent job whose model route isn't one a Cloud job may use: nothing.
 //
@@ -61,13 +61,8 @@ func Of(mode jobwire.Mode, web *jobweb.Web, jobFile []byte) Reach {
 		return Reach{}
 	}
 	dests := append(slices.Clone(model), DestConvertFile)
-	if web != nil && web.Check() == nil {
-		switch web.Mode {
-		case jobweb.ModeFetch:
-			dests = append(dests, jobweb.DestSearch, jobweb.DestFetch)
-		case jobweb.ModeSearch:
-			dests = append(dests, jobweb.DestSearch)
-		}
+	if web != nil && web.Check() == nil && web.Mode == jobweb.ModeSearch {
+		dests = append(dests, jobweb.DestSearch)
 	}
 	slices.Sort(dests)
 	return Reach{dests: slices.Compact(dests)}

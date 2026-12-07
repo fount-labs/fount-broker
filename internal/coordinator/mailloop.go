@@ -844,7 +844,6 @@ func (c *Coordinator) place(t *Tree, workerID string, mb *Mailbox, s *MailSettin
 		EdgeID: msg.ID, ReceivedAt: msg.ReceivedAt, Sender: sender, Signed: alignedDomain(check), Signer: decide.SignerDomain(msg.SenderCheck),
 		CheckError: check == nil, Verdict: verdict, Reason: reason,
 		Folder: folder, Instruction: in.r.Spec.Instruction, Unread: in.unread != nil,
-		Own: in.unread == nil && in.r.Spec.ownWords(),
 	}
 	if check != nil {
 		h := check.Headers

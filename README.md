@@ -404,7 +404,8 @@ customer data, keys or network.
    coordinator's first frame: an agent job, its model route's destination
    (`config.route` in the job file; only `tinfoil`, so
    `tinfoil.chat_completions`), `tinfoil.convert_file`, and
-   `tinfoil.websearch` / `tinfoil.webfetch` as its web rule allows; the index
+   `tinfoil.websearch` if its web rule is search (never `tinfoil.webfetch`:
+   Cloud jobs don't fetch pages); the index
    step, `tinfoil.convert_file`; an agent job with any other route, nothing.
    Everything else in the policy is refused before it's sent, since anything
    in the sandbox, a script included, can reach the socket.

@@ -157,9 +157,6 @@ type threadEntry struct {
 	// that asked it in JobID.
 	WaitID string `json:"waitId,omitempty"`
 	Detail string `json:"detail,omitempty"`
-	// Fetch makes the question a request to fetch this page, which a member
-	// approves in the app alone (webaccess.go).
-	Fetch string `json:"fetch,omitempty"`
 	// Once settled, how (question.go); Forward once forwarded.
 	Answer  *questionAnswer  `json:"answer,omitempty"`
 	Forward *questionForward `json:"forward,omitempty"`
@@ -378,7 +375,7 @@ func (th *threadRecord) endTurn(e *threadEntry, f jobFiles, rev uint64, now time
 	}
 	e.Text, e.Steps = f.turn.Text, f.turn.Steps
 	if q := f.turn.Question; q != nil {
-		_, err := th.push(rev, now, threadEntry{Kind: entryQuestion, JobID: e.JobID, State: questionOpen, WaitID: q.WaitID, Text: q.Text, Detail: q.Detail, Fetch: q.Fetch, AskedOf: th.requesterOf(e.JobID)})
+		_, err := th.push(rev, now, threadEntry{Kind: entryQuestion, JobID: e.JobID, State: questionOpen, WaitID: q.WaitID, Text: q.Text, Detail: q.Detail, AskedOf: th.requesterOf(e.JobID)})
 		return err
 	}
 	return nil

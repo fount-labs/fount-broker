@@ -706,12 +706,11 @@ func (c *Coordinator) runJob(ctx context.Context, job Job, w Worker, spec JobSpe
 	}
 	var given map[string]string
 	var scope *jobScope
-	members := c.memberAddresses(w.ID)
 	if err := c.view(w.ID, anyDevice, func(t *Tree) (err error) {
 		if scope, err = jobScopeOf(t, spec.ThreadID); err != nil {
 			return err
 		}
-		if spec.Web, err = jobWebOf(t, spec.ThreadID, members); err != nil {
+		if spec.Web, err = jobWebOf(t); err != nil {
 			return err
 		}
 		if given, err = materializeScoped(t, dirs, scope); err != nil {
