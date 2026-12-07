@@ -274,3 +274,16 @@ func TestAnUnreadableTeamSendsNoOwners(t *testing.T) {
 		t.Fatalf("edge holds %s", got)
 	}
 }
+
+// An owner whose domain the edge wouldn't take as a signer, as an IDN, is
+// sent without one: the rest of the list still goes.
+func TestAnOwnerOnAnUnusualDomainDoesntBlockTheList(t *testing.T) {
+	r := newTeamMailRig(t, modeFull)
+	r.join()
+	r.c.noteVerifiedEmail("maria", "maria@exämple.de")
+	r.pass()
+	r.pass()
+	if got := r.edgeOwners(); got != "[dana@example.com maria@exämple.de]" {
+		t.Fatalf("edge holds %s", got)
+	}
+}

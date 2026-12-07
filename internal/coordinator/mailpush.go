@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"slices"
+	"strings"
 
 	"github.com/fount-labs/fount-broker/internal/mail"
 )
@@ -144,16 +145,41 @@ func (c *Coordinator) sendRouting(ctx context.Context, w Worker, s *MailSettings
 }
 
 // ownSigners maps each of owners to their own address's domain: the edge
-// clears any other signer it recorded for them.
+// clears any other signer it recorded for them. An owner whose domain the
+// edge won't take as a signer (validSignerDomain), as an IDN, goes without
+// one rather than having the edge refuse the whole list.
 func ownSigners(owners []string) map[string]string {
-	if len(owners) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(owners))
+	var out map[string]string
 	for _, o := range owners {
-		out[o] = domainOf(o)
+		if d := domainOf(o); validSignerDomain(d) {
+			if out == nil {
+				out = make(map[string]string, len(owners))
+			}
+			out[o] = d
+		}
 	}
 	return out
+}
+
+// validSignerDomain is the edge's routing.ValidSignerDomain: a lowercase DNS
+// domain of at least two labels, each letters, digits and inner hyphens,
+// what a DKIM d= can be.
+func validSignerDomain(d string) bool {
+	labels := strings.Split(d, ".")
+	if len(d) > 253 || len(labels) < 2 {
+		return false
+	}
+	for _, l := range labels {
+		if l == "" || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
+			return false
+		}
+		for _, r := range l {
+			if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // edgeMaxOwners is the most owners the edge takes on one list.
