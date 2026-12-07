@@ -25,7 +25,6 @@ import (
 	"fmt"
 	"log"
 	"maps"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -73,14 +72,7 @@ type Config struct {
 	// for their subscriptions (teambilling.go, RunTeamBilling). Nil does
 	// neither.
 	TeamBilling TeamBiller
-	// OpenBase is the origin of every reply's "Open in Fount" link,
-	// <OpenBase>/t#<worker id>/<thread id>. Empty is DefaultOpenBase.
-	OpenBase string
 }
-
-// DefaultOpenBase is fountlanding's origin, whose /t page opens a thread in
-// Fount or offers the download.
-const DefaultOpenBase = "https://fount.sh"
 
 type Coordinator struct {
 	cfg Config
@@ -176,13 +168,6 @@ func New(cfg Config) (*Coordinator, error) {
 	if cfg.Mail.Send && cfg.Mail.Service == nil {
 		return nil, errors.New("coordinator config: sending mail needs the mail loop's Service")
 	}
-	if cfg.OpenBase == "" {
-		cfg.OpenBase = DefaultOpenBase
-	}
-	if u, err := url.Parse(cfg.OpenBase); err != nil || u.Scheme != "https" || u.Host == "" || strings.TrimRight(u.Path, "/") != "" || u.RawQuery != "" || u.Fragment != "" {
-		return nil, fmt.Errorf("coordinator config: OpenBase %q must be an https origin", cfg.OpenBase)
-	}
-	cfg.OpenBase = strings.TrimRight(cfg.OpenBase, "/")
 	c := &Coordinator{cfg: cfg, state: state, busy: map[string]bool{}, accountJobs: map[string]int{}, locks: map[string]*sync.Mutex{}, cancels: map[string]context.CancelFunc{}, queued: map[string]string{}, wake: make(chan struct{}, 1), passkeyChallenges: map[string]*passkeyChallenge{}}
 	if cfg.Mail.Send {
 		c.sender = serviceSender{service: cfg.Mail.Service}

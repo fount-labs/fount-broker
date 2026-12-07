@@ -81,18 +81,18 @@ func TestATurnsOutputsAreReviewWithoutAReply(t *testing.T) {
 	}
 }
 
-func TestRenderBodyListsOutputsAndTheLink(t *testing.T) {
+func TestRenderBodyListsOutputsAndNoLink(t *testing.T) {
 	got := renderBody("See [[files/q3.pdf?page=4]].\n", nil,
-		[]outputLine{{Name: "Q3 report v2.xlsx", Summary: "changed"}, {Name: "notes.md", Summary: "new"}, {Name: "guide.md", Summary: "unchanged"}}, "https://fount.sh/t#w_1/thr_2")
+		[]outputLine{{Name: "Q3 report v2.xlsx", Summary: "changed"}, {Name: "notes.md", Summary: "new"}, {Name: "guide.md", Summary: "unchanged"}})
 	want := "See [1].\n\nChanges\n- Q3 report v2.xlsx: changed\n- notes.md: new\n- guide.md: unchanged\n\n" +
-		"Sources\n[1] q3.pdf, page 4\n\nOpen in Fount: https://fount.sh/t#w_1/thr_2\n"
+		"Sources\n[1] q3.pdf, page 4\n"
 	if got != want {
 		t.Fatalf("body\n%q\nwant\n%q", got, want)
 	}
-	if got := renderBody("Here.", []string{"a.md"}, nil, ""); got != "Here.\n\nAttached\n- a.md\n" {
+	if got := renderBody("Here.", []string{"a.md"}, nil); got != "Here.\n\nAttached\n- a.md\n" {
 		t.Fatalf("a non-result body %q", got)
 	}
-	if got := renderBody("Done.", nil, nil, ""); got != "Done.\n" {
+	if got := renderBody("Done.", nil, nil); got != "Done.\n" {
 		t.Fatalf("bare body %q", got)
 	}
 }
@@ -201,12 +201,14 @@ func TestAnAgentsReplyListsItsOutputsUntilRead(t *testing.T) {
 	}
 	r.pass()
 	raw := strings.ReplaceAll(string(r.send.raw[d.MessageID]), "=\r\n", "")
-	link := "Open in Fount: https://fount.sh/t#" + r.w.ID + "/" + th.ID
 	changes := "Changes\r\n- guide.md: unchanged\r\n- ledger.md: Started the Q3 ledger.\r\n- message v2.md: Added a note to the message."
-	for _, want := range []string{changes, `filename="ledger.md"`, link} {
+	for _, want := range []string{changes, `filename="ledger.md"`} {
 		if !strings.Contains(raw, want) {
 			t.Errorf("the reply lacks %q:\n%s", want, raw)
 		}
+	}
+	if strings.Contains(raw, "Open in Fount") || strings.Contains(raw, "/t#") {
+		t.Errorf("the reply links into Fount:\n%s", raw)
 	}
 	if strings.Contains(raw, "outputs.json") {
 		t.Errorf("the summaries went with the reply:\n%s", raw)

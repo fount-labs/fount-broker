@@ -486,7 +486,7 @@ func (c *Coordinator) buildDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *rep
 		ID: c.sendID(th.WorkerID, parts...), Kind: sendKindReply, ThreadID: th.ID, DraftID: draftID,
 		DraftRev: d.DraftRev, Attempt: attempt, State: sendDraft, To: d.To,
 	}
-	text := renderBody(d.Text, attached, outputs, c.openLink(th))
+	text := renderBody(d.Text, attached, outputs)
 	raw, err := c.buildOut(t, th, mb, r, parts, d.Subject, d.InReplyTo, d.References, text, files, now)
 	if err != nil {
 		return err
@@ -567,12 +567,6 @@ func (d *draftEntry) origin(p string) string {
 		}
 	}
 	return p
-}
-
-// openLink is a reply's "Open in Fount" link to th: ids only, in the
-// fragment, which the page never sends to its server.
-func (c *Coordinator) openLink(th *threadRecord) string {
-	return c.cfg.OpenBase + "/t#" + th.WorkerID + "/" + th.ID
 }
 
 // binding is the hash an email approval is bound to (m4 §3.3): the
