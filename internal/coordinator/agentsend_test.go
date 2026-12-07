@@ -377,6 +377,12 @@ func TestAReplyToNoOwnerStaysFailed(t *testing.T) {
 
 func TestRepliesQuestionsAndThreadNoticesAreGatedOnOwners(t *testing.T) {
 	r := newSendRig(t, modeFull)
+	// An owner the edge hasn't proved isn't one the worker may email yet.
+	unproved := r.c.notOwners(r.w.ID, r.mb.Address, &sendRecord{Kind: sendKindReply, ThreadID: "thr_1", To: []string{"dana@example.com"}})
+	if len(unproved) != 1 || unproved[0] != "dana@example.com" {
+		t.Fatalf("an unproved owner passed the gate: %v", unproved)
+	}
+	r.c.noteProved(r.w.ID, "dana@example.com", time.Now())
 	for _, c := range []struct {
 		kind, thread string
 		gated        bool
@@ -387,7 +393,7 @@ func TestRepliesQuestionsAndThreadNoticesAreGatedOnOwners(t *testing.T) {
 		{sendKindNotice, "", false},
 		{sendKindInvite, "", false},
 	} {
-		got := r.c.notOwners(r.w.ID, &sendRecord{Kind: c.kind, ThreadID: c.thread, To: []string{"dana@example.com", "eve@else.example"}})
+		got := r.c.notOwners(r.w.ID, r.mb.Address, &sendRecord{Kind: c.kind, ThreadID: c.thread, To: []string{"dana@example.com", "eve@else.example"}})
 		if (len(got) == 1 && got[0] == "eve@else.example") != c.gated || (!c.gated && got != nil) {
 			t.Errorf("%s on %q: %v", c.kind, c.thread, got)
 		}

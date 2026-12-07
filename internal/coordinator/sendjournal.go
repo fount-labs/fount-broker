@@ -315,6 +315,7 @@ func (c *Coordinator) runSends(ctx context.Context, workerID string) error {
 	}
 	var list []due
 	var keys *mail.Keys
+	var address string
 	now := time.Now().UTC()
 	err := c.view(workerID, anyDevice, func(t *Tree) error {
 		ids, err := loadOutbox(t)
@@ -328,6 +329,7 @@ func (c *Coordinator) runSends(ctx context.Context, workerID string) error {
 		if keys, err = c.mailKeys(mb); err != nil {
 			return err
 		}
+		address = mb.Address
 		for _, id := range ids {
 			r, err := loadSend(t, id)
 			if err != nil {
@@ -352,7 +354,7 @@ func (c *Coordinator) runSends(ctx context.Context, workerID string) error {
 		if ctx.Err() != nil {
 			break
 		}
-		out := c.attemptSend(ctx, sender, keys, workerID, d.rec, d.raw)
+		out := c.attemptSend(ctx, sender, keys, workerID, address, d.rec, d.raw)
 		if err := c.recordOutcome(workerID, d.rec.ID, out); err != nil {
 			errs = append(errs, fmt.Errorf("send %s: %w", d.rec.ID, err))
 			continue
@@ -366,7 +368,7 @@ func (c *Coordinator) runSends(ctx context.Context, workerID string) error {
 
 // attemptSend is one try at r: the query, then a post if the edge hasn't
 // the message or asks for it again.
-func (c *Coordinator) attemptSend(ctx context.Context, sender MailSender, keys *mail.Keys, workerID string, r *sendRecord, raw []byte) sendOutcome {
+func (c *Coordinator) attemptSend(ctx context.Context, sender MailSender, keys *mail.Keys, workerID, address string, r *sendRecord, raw []byte) sendOutcome {
 	if sha256Hex(raw) != r.Hash || !hmac.Equal([]byte(r.Seal), []byte(c.sealOf(workerID, r))) {
 		// The bytes or the approval aren't what was approved: never post.
 		return sendOutcome{state: sendFailed, failure: failure(CodeBadMessage)}
@@ -394,9 +396,10 @@ func (c *Coordinator) attemptSend(ctx context.Context, sender MailSender, keys *
 		return sendOutcome{retry: sendBackoff(r.Tries), why: retryQueryUnknown}
 	}
 	// The last gate (email-only-agents.md C3): a reply, a question or a
-	// notice about a thread posts only to the worker's owners as they are now. One removed since it was
+	// notice about a thread posts only to the worker's owners as they are
+	// now, and only those the edge has proved. One who isn't since it was
 	// built fails it, and recordOutcome builds it again for the rest.
-	if who := c.notOwners(workerID, r); len(who) > 0 {
+	if who := c.notOwners(workerID, address, r); len(who) > 0 {
 		log.Printf("worker %s: send %s not posted: %d recipients are no longer owners", workerID, r.ID, len(who))
 		return sendOutcome{state: sendFailed, failure: failure(CodeRecipientNotAllowed)}
 	}
@@ -601,16 +604,17 @@ func (c *Coordinator) recordOutcome(workerID, id string, out sendOutcome) error 
 	})
 }
 
-// notOwners are r's recipients who aren't workerID's owners now, when r is
-// a reply, a question or a notice about a thread (a failed or stopped job,
-// a bounce, an email not run): nobody else may get one. An account's own
-// notices, which carry no thread, go to its admins.
-func (c *Coordinator) notOwners(workerID string, r *sendRecord) []string {
+// notOwners are r's recipients who aren't owners of workerID, whose address
+// is address, that it may email now (mailableOwners), when r is a reply, a
+// question or a notice about a thread (a failed or stopped job, a bounce,
+// an email not run): nobody else may get one. An account's own notices,
+// which carry no thread, go to its admins.
+func (c *Coordinator) notOwners(workerID, address string, r *sendRecord) []string {
 	threadNotice := r.Kind == sendKindNotice && r.ThreadID != ""
 	if r.Kind != sendKindReply && r.Kind != sendKindQuestion && !threadNotice {
 		return nil
 	}
-	owners := c.ownersOf(workerID, "")
+	owners := c.mailableOwners(workerID, address)
 	var out []string
 	for _, to := range r.To {
 		if !isOwner(owners, to) {
@@ -635,7 +639,12 @@ func (c *Coordinator) replyToOwners(t *Tree, workerID string, r *sendRecord, now
 	if !r.Agent || e == nil || e.Draft == nil || e.Draft.SendID != r.ID {
 		return nil
 	}
-	owners := c.ownersOf(workerID, "")
+	mb, err := loadMailbox(t)
+	if err != nil {
+		return err
+	}
+	// The same owners the last gate passes, or it would fail again.
+	owners := c.mailableOwners(workerID, mb.Address)
 	var to []string
 	for _, a := range e.Draft.To {
 		if isOwner(owners, a) {
@@ -644,10 +653,6 @@ func (c *Coordinator) replyToOwners(t *Tree, workerID string, r *sendRecord, now
 	}
 	if len(to) == 0 {
 		return nil
-	}
-	mb, err := loadMailbox(t)
-	if err != nil {
-		return err
 	}
 	rs, err := loadReplySettings(t)
 	if err != nil {
