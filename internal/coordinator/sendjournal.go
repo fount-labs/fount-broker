@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 	"time"
@@ -394,6 +395,13 @@ func (c *Coordinator) attemptSend(ctx context.Context, sender MailSender, keys *
 	default:
 		return sendOutcome{retry: sendBackoff(r.Tries), why: retryQueryUnknown}
 	}
+	// The last gate (email-only-agents.md C3): a reply or question posts
+	// only to the worker's owners as they are now. One removed since it was
+	// built fails it, and recordOutcome builds it again for the rest.
+	if who := c.notOwners(workerID, r); len(who) > 0 {
+		log.Printf("worker %s: send %s not posted: %d recipients are no longer owners", workerID, r.ID, len(who))
+		return sendOutcome{state: sendFailed, failure: failure(CodeRecipientNotAllowed)}
+	}
 	post := sender.Send
 	if r.Kind == sendKindInvite {
 		post = sender.SendInvite
@@ -581,12 +589,88 @@ func (c *Coordinator) recordOutcome(workerID, id string, out sendOutcome) error 
 				return err
 			}
 		}
+		if r.State == sendFailed && r.Error != nil && r.Error.Code == CodeRecipientNotAllowed {
+			if r.Kind == sendKindReply {
+				return c.replyToOwners(t, workerID, r, now)
+			}
+			return nil
+		}
 		bounced := slices.ContainsFunc(r.Delivery, func(d delivered) bool { return d.Status == deliveryRefused })
 		if r.Kind != sendKindNotice && r.Kind != sendKindInvite && (bounced || r.State == sendMaybe || r.State == sendFailed) {
 			return c.problemNotice(t, workerID, r.ThreadID, noticeBounced, r.ID, now)
 		}
 		return nil
 	})
+}
+
+// notOwners are r's recipients who aren't workerID's owners now, when r is
+// a reply or a question: nobody else may get one.
+func (c *Coordinator) notOwners(workerID string, r *sendRecord) []string {
+	if r.Kind != sendKindReply && r.Kind != sendKindQuestion {
+		return nil
+	}
+	owners := c.ownersOf(workerID, "")
+	var out []string
+	for _, to := range r.To {
+		if !isOwner(owners, to) {
+			out = append(out, to)
+		}
+	}
+	return out
+}
+
+// replyToOwners builds the agent's reply r again, as a new attempt, for
+// those of its recipients who are still owners, and sends it; with none
+// left, or for a reply a person approved to whom it was, it stays failed.
+func (c *Coordinator) replyToOwners(t *Tree, workerID string, r *sendRecord, now time.Time) error {
+	th, err := loadThread(t, r.ThreadID)
+	if errors.Is(err, ErrNoThread) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	e := th.entry(r.DraftID)
+	if !r.Agent || e == nil || e.Draft == nil || e.Draft.SendID != r.ID {
+		return nil
+	}
+	owners := c.ownersOf(workerID, "")
+	var to []string
+	for _, a := range e.Draft.To {
+		if isOwner(owners, a) {
+			to = append(to, a)
+		}
+	}
+	if len(to) == 0 {
+		return nil
+	}
+	mb, err := loadMailbox(t)
+	if err != nil {
+		return err
+	}
+	rs, err := loadReplySettings(t)
+	if err != nil {
+		return err
+	}
+	e.Draft.To = to
+	if err := c.buildDraft(t, th, mb, rs, e.ID, e.Draft, r.Attempt+1, now); err != nil {
+		return err
+	}
+	next, err := loadSend(t, e.Draft.SendID)
+	if err != nil {
+		return err
+	}
+	next.Agent = true
+	if err := c.startSending(t, workerID, next, now); err != nil {
+		return err
+	}
+	rev := th.Revision + 1
+	e.Draft.Send, e.Rev = next.view(), rev
+	if err := th.event(rev, now, "send_again", map[string]string{"sentId": r.ID, "was": "not_owner", "newSentId": next.ID}); err != nil {
+		return err
+	}
+	th.finish(rev, now)
+	return saveThread(t, th)
 }
 
 // mirrorSend shows a reply's send state on its draft entry.

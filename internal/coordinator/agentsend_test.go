@@ -281,3 +281,109 @@ func TestAJobWithoutSignOffCantWriteAnotherThreadsSession(t *testing.T) {
 		t.Errorf("the write wasn't counted as dropped: %+v", j)
 	}
 }
+
+// sendHeldTo sends r's held draft e as the agent to to, as if it had been
+// built for them, and returns the send's id.
+func (r *sendRig) sendHeldTo(th *threadRecord, e *threadEntry, to ...string) string {
+	r.t.Helper()
+	var id string
+	if err := r.c.change(r.w.ID, anyDevice, func(t *Tree) error {
+		th, err := loadThread(t, th.ID)
+		if err != nil {
+			return err
+		}
+		mb, err := loadMailbox(t)
+		if err != nil {
+			return err
+		}
+		rs, err := loadReplySettings(t)
+		if err != nil {
+			return err
+		}
+		e := th.entry(e.ID)
+		e.Draft.To = to
+		if err := r.c.buildDraft(t, th, mb, rs, e.ID, e.Draft, 2, time.Now()); err != nil {
+			return err
+		}
+		rev := th.Revision + 1
+		if err := r.c.agentSend(t, th, e, rev, time.Now()); err != nil {
+			return err
+		}
+		id = e.Draft.SendID
+		th.finish(rev, time.Now())
+		return saveThread(t, th)
+	}); err != nil {
+		r.t.Fatal(err)
+	}
+	return id
+}
+
+// The last gate: a reply posts only to the worker's owners as they are now.
+// One who isn't fails it, and it is built again for the owners left.
+func TestAReplyToSomeoneNoLongerAnOwnerGoesOnlyToTheOwnersLeft(t *testing.T) {
+	r := newSendRig(t, modeFull)
+	th, e := r.drafted()
+	first := r.sendHeldTo(th, e, "dana@example.com", "eve@else.example")
+	var next *sendRecord
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		r.pass()
+		tree := mustTree(t, r.c, r.w.ID)
+		was, _ := loadSend(tree, first)
+		th, _ = r.c.thread(anyDevice, r.w.ID, th.ID)
+		d := th.entry(e.ID).Draft
+		if was != nil && was.State == sendFailed && d.SendID != first {
+			if was.Error == nil || was.Error.Code != CodeRecipientNotAllowed {
+				t.Fatalf("the first send %+v", was)
+			}
+			if next, _ = loadSend(tree, d.SendID); next != nil && next.State == sendSent {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the first send %+v, the draft %+v", was, d)
+		}
+	}
+	if !slices.Equal(next.To, []string{"dana@example.com"}) || !next.Agent || next.Attempt != 3 {
+		t.Fatalf("the send again %+v", next)
+	}
+	if n := len(r.send.sentTo("eve@else.example", "")); n != 0 {
+		t.Fatalf("eve was sent %d emails", n)
+	}
+	if n := len(r.send.sentTo("dana@example.com", "Re: Q3 close")); n != 1 {
+		t.Fatalf("dana was sent %d replies", n)
+	}
+}
+
+// With no owner left among its recipients, a reply stays failed.
+func TestAReplyToNoOwnerStaysFailed(t *testing.T) {
+	r := newSendRig(t, modeFull)
+	th, e := r.drafted()
+	first := r.sendHeldTo(th, e, "eve@else.example")
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		r.pass()
+		was, _ := loadSend(mustTree(t, r.c, r.w.ID), first)
+		if was != nil && was.State == sendFailed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the send %+v", was)
+		}
+	}
+	th, _ = r.c.thread(anyDevice, r.w.ID, th.ID)
+	if d := th.entry(e.ID).Draft; d.SendID != first {
+		t.Fatalf("sent again: %+v", d)
+	}
+	if n := len(r.send.sentTo("eve@else.example", "")); n != 0 {
+		t.Fatalf("eve was sent %d emails", n)
+	}
+}
+
+func TestOnlyRepliesAndQuestionsAreGatedOnOwners(t *testing.T) {
+	r := newSendRig(t, modeFull)
+	for kind, gated := range map[string]bool{sendKindReply: true, sendKindQuestion: true, sendKindNotice: false, sendKindInvite: false} {
+		got := r.c.notOwners(r.w.ID, &sendRecord{Kind: kind, To: []string{"dana@example.com", "eve@else.example"}})
+		if want := gated; (len(got) == 1 && got[0] == "eve@else.example") != want || (!want && got != nil) {
+			t.Errorf("%s: %v", kind, got)
+		}
+	}
+}
