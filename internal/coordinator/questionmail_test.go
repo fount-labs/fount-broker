@@ -2,11 +2,13 @@ package coordinator
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"mime/quotedprintable"
 	"net/mail"
 	"strings"
 	"testing"
+	"time"
 )
 
 // questionsTo is the Message-IDs of the question emails delivered to address.
@@ -214,4 +216,28 @@ func decodedBody(t *testing.T, m *mail.Message) string {
 		t.Fatal(err)
 	}
 	return strings.ReplaceAll(string(data), "\r\n", "\n")
+}
+
+// A question is answered only by the owner it was emailed to: another owner
+// on the thread replying is a new turn, not its answer.
+func TestOnlyTheOwnerAskedAnswersAQuestion(t *testing.T) {
+	c := &Coordinator{cfg: Config{JobConfig: json.RawMessage(tinfoilJobConfig)}}
+	th := &threadRecord{ID: "thr_1", SessionID: "ses_1", Participants: []string{"dana@example.com", "maria@example.com"}}
+	if _, err := th.push(1, time.Now(), threadEntry{Kind: entryQuestion, State: questionOpen, WaitID: "call_1", Text: "Which month?", AskedOf: "dana@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	spec, err := c.answerByMail(th, "Maria@Example.com", "use March", "job_m", 2, time.Now())
+	if err != nil || spec != nil {
+		t.Fatalf("another owner's reply answered it: %+v %v", spec, err)
+	}
+	if q := questionsOn(th)[0]; q.State != questionOpen || q.Answer != nil {
+		t.Fatalf("the question %+v", q)
+	}
+	spec, err = c.answerByMail(th, "DANA@example.com", "April", "job_d", 3, time.Now())
+	if err != nil || spec == nil || spec.Resume == nil || spec.Resume.WaitID != "call_1" {
+		t.Fatalf("the owner asked didn't answer it: %+v %v", spec, err)
+	}
+	if q := questionsOn(th)[0]; q.State != questionAnswered || q.Answer.Requester != "dana@example.com" {
+		t.Fatalf("the question %+v", q)
+	}
 }

@@ -131,19 +131,20 @@ func (c *Coordinator) resumeJob(th *threadRecord, q *threadEntry, payload json.R
 // a turn (verdictThreadReply). text is the turn's instruction for the reply,
 // naming the email's folder, as Desktop's answer_by_email words it.
 //
-// If th's job is waiting on an open question, the reply answers it: the
+// If th's job is waiting on an open question asked of sender (or of no one
+// in particular, on a thread from before), the reply answers it: the
 // question is settled at rev, via email, by sender, and the returned spec
 // resumes the saved session with the answer, to be queued as jobID the way
 // the mail path queues a reply's turn (owe, then settle names it on th).
-// Otherwise, as when someone answered first, or with no model settings, it
-// returns nil and changes nothing: the reply is a reply, not an answer.
+// Otherwise, as when someone answered first, another owner replied, or with
+// no model settings, it returns nil and changes nothing: the reply is a reply, not an answer.
 func (c *Coordinator) answerByMail(th *threadRecord, sender, text, jobID string, rev uint64, now time.Time) (*JobSpec, error) {
 	sender = strings.ToLower(strings.TrimSpace(sender))
 	if !th.hasParticipant(sender) {
 		return nil, nil
 	}
 	q := th.waitingQuestion()
-	if q == nil {
+	if q == nil || q.AskedOf != "" && !strings.EqualFold(sender, q.AskedOf) {
 		return nil, nil
 	}
 	text = strings.TrimSpace(text)
