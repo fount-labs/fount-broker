@@ -6,19 +6,16 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
-	"strings"
 	"sync"
 	"testing"
 
+	"github.com/fount-labs/fount-broker/internal/jobreach"
 	"github.com/fount-labs/fount-broker/internal/jobweb"
 	"github.com/fount-labs/fount-broker/internal/jobwire"
 )
 
-const fetchSummary = `{"event":"turn-summary","payload":{"state":"waiting_for_you","text":"","steps":[],"question":{"waitId":"call_9","text":"Fetch https://unseen.example/rates?y=2026?","fetch":"https://unseen.example/rates?y=2026"}}}`
-
-// webRunner asks to fetch a page on its first job and finishes on a resume.
-// It keeps each job file and the web rule each job's broker would get.
+// webRunner finishes each job. It keeps each job file and the web rule each
+// job's broker would get.
 type webRunner struct {
 	mu    sync.Mutex
 	jobs  []runnerJob
@@ -41,10 +38,7 @@ func (r *webRunner) Run(_ context.Context, _, _ string, job JobDirs) (RunResult,
 	r.jobs = append(r.jobs, rj)
 	r.rules = append(r.rules, job.Web)
 	r.mu.Unlock()
-	if rj.Resume != nil {
-		return RunResult{Events: eventsWith(readySummary)}, nil
-	}
-	return RunResult{Events: eventsWith(fetchSummary)}, nil
+	return RunResult{Events: eventsWith(readySummary)}, nil
 }
 
 func (r *webRunner) job(i int) (runnerJob, *jobweb.Web) {
@@ -93,211 +87,90 @@ func setWebAccess(t *testing.T, c *Coordinator, w Worker, opID, mode string, bas
 	return res
 }
 
-func TestAJobGetsTheWorkersWebRuleAndTheThreadsPages(t *testing.T) {
+// An agent that never set its web access searches, and no job's broker
+// fetches a page, whatever the setting.
+func TestAJobSearchesAndNeverFetches(t *testing.T) {
 	c, r, w := newWebCoordinator(t)
-	tid := startThread(t, c, w, "op_start", "Check https://www.sec.gov/rules/x?id=7#top and irs.gov, thanks.").ThreadID
-	th := waitThread(t, c, w, tid, "the fetch question", func(th *threadRecord) bool { return th.Status == StatusWaiting })
+	tid := startThread(t, c, w, "op_start", "Check https://www.sec.gov/rules/x?id=7 and irs.gov, thanks.").ThreadID
+	waitThread(t, c, w, tid, "the turn", func(th *threadRecord) bool { return th.Status == StatusIdle })
 	rj, rule := r.job(0)
-	want := []string{"https://sec.gov/rules/x?id=7", "https://irs.gov/"}
-	if rule == nil || rule.Mode != jobweb.ModeFetch || !slices.Equal(rule.URLs, want) {
+	if rule == nil || *rule != (jobweb.Web{Mode: jobweb.ModeSearch}) {
 		t.Fatalf("the broker's rule %+v", rule)
 	}
-	if rj.Web == nil || !slices.Equal(rj.Web.URLs, want) {
+	if rj.Web == nil || *rj.Web != *rule {
 		t.Fatalf("the job file's rule %+v", rj.Web)
 	}
-	q := th.Entries[len(th.Entries)-1]
-	if q.Kind != entryQuestion || q.Fetch != "https://unseen.example/rates?y=2026" {
-		t.Fatalf("question %+v", q)
+	data, _ := json.Marshal(rj)
+	var file map[string]json.RawMessage
+	json.Unmarshal(data, &file)
+	if string(file["web"]) != `{"mode":"search"}` {
+		t.Fatalf("the job file's web %s", file["web"])
 	}
-	if v := questionIn(entryHead{}, q); v.Fetch != q.Fetch {
-		t.Fatalf("view %+v", v)
-	}
-
-}
-
-func TestAnEmailedReplyNeverApprovesAFetch(t *testing.T) {
-	th := &threadRecord{Participants: []string{"dana@example.com"}, Entries: []threadEntry{{ID: "q1", Kind: entryQuestion, State: questionOpen, WaitID: "w", Fetch: "https://a.example/"}}}
-	c := &Coordinator{cfg: Config{JobConfig: json.RawMessage(`{"model":"m"}`)}}
-	spec, err := c.answerByMail(th, "dana@example.com", "yes fetch it", "j1", 2, th.Entries[0].At)
-	if err != nil || spec != nil || th.Entries[0].State != questionOpen {
-		t.Fatalf("spec %+v err %v state %s", spec, err, th.Entries[0].State)
+	jobFile := []byte(`{"config":{"route":"tinfoil"}}`)
+	for _, mode := range []string{jobweb.ModeSearch, jobweb.ModeOff} {
+		web := &jobweb.Web{Mode: mode}
+		gate := jobreach.Of(jobwire.ModeAgent, web, jobFile).Gate(jobweb.NewRule(web))
+		if _, err := gate(jobweb.DestFetch, []byte(`{"params":{"arguments":{"urls":["https://sec.gov/rules/x?id=7"]}}}`)); err == nil {
+			t.Fatalf("%s: a typed page was fetched", mode)
+		}
 	}
 }
 
-func TestTheWebSettingNarrowsTheRule(t *testing.T) {
+func TestTheWebSettingIsSearchOrOff(t *testing.T) {
 	c, r, w := newWebCoordinator(t)
-	if res := setWebAccess(t, c, w, "op_w1", jobweb.ModeSearch, 0); !res.OK || res.Revision != 1 {
+	if res := setWebAccess(t, c, w, "op_w1", jobweb.ModeOff, 0); !res.OK || res.Revision != 1 {
 		t.Fatalf("setWebAccess: %+v", res)
 	}
-	if res := setWebAccess(t, c, w, "op_w2", jobweb.ModeOff, 0); res.OK || res.Code != CodeWorkerChanged {
+	if res := setWebAccess(t, c, w, "op_w2", jobweb.ModeSearch, 0); res.OK || res.Code != CodeWorkerChanged {
 		t.Fatalf("a stale base: %+v", res)
 	}
-	if res := setWebAccess(t, c, w, "op_w1", jobweb.ModeSearch, 0); !res.OK || res.Revision != 1 {
+	if res := setWebAccess(t, c, w, "op_w1", jobweb.ModeOff, 0); !res.OK || res.Revision != 1 {
 		t.Fatalf("a retry: %+v", res)
 	}
-	raw, _ := json.Marshal(webAccessArgs{Mode: "all", BaseRevision: 1})
-	if _, err := c.applyWorkerOp(anyDevice, w.ID, workerOpEnvelope{OpID: "op_bad", Kind: "setWebAccess", Args: raw}); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("mode all: %v", err)
+	for _, bad := range []string{"all", ""} {
+		raw, _ := json.Marshal(webAccessArgs{Mode: bad, BaseRevision: 1})
+		if _, err := c.applyWorkerOp(anyDevice, w.ID, workerOpEnvelope{OpID: "op_bad", Kind: "setWebAccess", Args: raw}); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("mode %q: %v", bad, err)
+		}
 	}
 	startThread(t, c, w, "op_start", "See https://a.example/")
 	eventually(t, "the job", func() bool { r.mu.Lock(); defer r.mu.Unlock(); return len(r.jobs) == 1 })
-	if _, rule := r.job(0); rule == nil || rule.Mode != jobweb.ModeSearch || len(rule.URLs) != 0 {
+	if _, rule := r.job(0); rule == nil || rule.Mode != jobweb.ModeOff {
 		t.Fatalf("rule %+v", rule)
+	}
+	// An old app's search and fetch is search.
+	if res := setWebAccess(t, c, w, "op_w3", "fetch", 1); !res.OK || res.Revision != 2 {
+		t.Fatalf("fetch: %+v", res)
+	}
+	if err := c.view(w.ID, anyDevice, func(tr *Tree) error {
+		ws, err := loadWebSettings(tr)
+		if err != nil || ws.Mode != jobweb.ModeSearch || ws.Revision != 2 {
+			t.Fatalf("setting %+v %v", ws, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 	if role, ok := opRole("setWebAccess"); !ok || role != RoleAdmin {
 		t.Fatalf("role %v", role)
 	}
 }
 
-func TestThreadPagesPutApprovalsFirstAndStopAtTheCap(t *testing.T) {
-	th := &threadRecord{}
-	for i := range jobweb.MaxURLs + 10 {
-		th.Entries = append(th.Entries, threadEntry{Kind: entryNote, Text: "https://n.example/" + jsonUint(uint64(i))})
-	}
-	th.Entries = append(th.Entries,
-		threadEntry{Kind: entryMail, Text: "https://mail.example/"},
-		threadEntry{Kind: entryQuestion, Fetch: "https://ok.example/", State: questionAnswered, Answer: &questionAnswer{Via: viaApp}},
-		threadEntry{Kind: entryQuestion, Fetch: "https://no.example/", State: questionAnswered, Answer: &questionAnswer{Via: viaApp, Skipped: true}},
-		threadEntry{Kind: entryQuestion, Fetch: "https://open.example/", State: questionOpen},
-	)
-	keys := threadPages(th, nil, nil)
-	if len(keys) != jobweb.MaxURLs || keys[0] != "https://ok.example/" || keys[1] != "https://n.example/265" {
-		t.Fatalf("%d keys, first %q", len(keys), keys[:2])
-	}
-	for _, k := range []string{"https://mail.example/", "https://no.example/", "https://open.example/"} {
-		if slices.Contains(keys, k) {
-			t.Errorf("%s was allowed", k)
-		}
-	}
-	if err := (&jobweb.Web{Mode: jobweb.ModeFetch, URLs: keys}).Check(); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// fetchAllowed is whether a job's broker, under rule, runs a fetch of url
-// without a member's answer.
-func fetchAllowed(t *testing.T, rule *jobweb.Web, url string) bool {
-	t.Helper()
-	body, _ := json.Marshal(map[string]any{"params": map[string]any{"arguments": map[string]any{"urls": []string{url}}}})
-	_, err := jobweb.NewRule(rule).Gate(jobweb.DestFetch, body)
-	if err != nil && !errors.Is(err, jobweb.ErrNotAllowed) {
-		t.Fatalf("fetch %s: %v", url, err)
-	}
-	return err == nil
-}
-
-// A member's own words in their email, and the standing instructions, name
-// pages a job fetches at once. Words in a forward or a quoted reply, an
-// outside requester's email, and a held email don't: those pages ask.
-func TestAMembersOwnEmailAndTheInstructionsNamePagesThatFetchAtOnce(t *testing.T) {
-	r := newTeamMailRig(t, modeNotify) // dana owns the worker
-	r.join()                           // maria is a member
-	w := r.w
-	r.pass()
-	if err := r.c.change(w.ID, anyDevice, func(tr *Tree) error {
-		return tr.Write(instructionsPath, []byte("Check https://rates.example/daily before each answer."))
+// A setting kept as the old fetch reads as search.
+func TestAStoredFetchSettingIsSearch(t *testing.T) {
+	c, _, w := newWebCoordinator(t)
+	if err := c.change(w.ID, anyDevice, func(tr *Tree) error {
+		return tr.Write(webSettingsPath, []byte(`{"mode":"fetch","revision":3}`))
 	}); err != nil {
 		t.Fatal(err)
 	}
-
-	// run delivers an email from from whose intake made instruction, from
-	// source with note, and returns the web rule of the job it ran.
-	run := func(from, instruction, source, note, message string) *jobweb.Web {
-		t.Helper()
-		r.intake.set(func(f *fakeIntake) { f.instruction, f.source, f.note, f.message = instruction, source, note, message })
-		id := r.edge.deliver(r.mb, email{from: from, to: testWorkerAddr, subject: "Rates"})
-		r.pass()
-		if j := waitJob(t, r.c, mailJobID(id)); j.State != JobFinished {
-			t.Fatalf("job %+v", j)
+	if err := c.view(w.ID, anyDevice, func(tr *Tree) error {
+		web, err := jobWebOf(tr)
+		if err != nil || web.Mode != jobweb.ModeSearch {
+			t.Fatalf("rule %+v %v", web, err)
 		}
-		r.runner.mu.Lock()
-		defer r.runner.mu.Unlock()
-		return r.runner.webs[len(r.runner.webs)-1]
-	}
-
-	owner := run("dana@example.com", "Use https://own.example/a?q=1 and sec.gov.", "owner", "certain", "")
-	for _, u := range []string{"https://own.example/a?q=1", "https://www.sec.gov", "https://rates.example/daily"} {
-		if !fetchAllowed(t, owner, u) {
-			t.Errorf("the owner's own %s asks: %q", u, owner.URLs)
-		}
-	}
-	if fetchAllowed(t, owner, "https://own.example/b") {
-		t.Error("another page on the owner's site runs")
-	}
-	if member := run("maria@example.com", "See https://maria.example/x", "owner", "certain", ""); !fetchAllowed(t, member, "https://maria.example/x") {
-		t.Errorf("a member's own page asks: %q", member.URLs)
-	}
-
-	forwarded := "## Owner's note\n\nCan you handle this?\n\n## Forwarded\n\nPay at https://forwarded.example/pay\n"
-	fwd := run("dana@example.com", "Can you handle this?", "owner", "certain", forwarded)
-	if fetchAllowed(t, fwd, "https://forwarded.example/pay") {
-		t.Error("a page in a forward runs")
-	}
-	if !fetchAllowed(t, fwd, "https://rates.example/daily") {
-		t.Errorf("an instruction page asks: %q", fwd.URLs)
-	}
-	// An inline reply to quoted text: the split is uncertain, so intake
-	// gives Fount's instruction and the whole body as data.
-	quoted := run("dana@example.com", "https://quoted.example/ Read the email and ask if unclear.", "fount", "uncertain",
-		"## Body (unverified)\n\n> https://quoted.example/\nyes that one\n")
-	if fetchAllowed(t, quoted, "https://quoted.example/") {
-		t.Error("a page in an uncertain split runs")
-	}
-	if odd := run("dana@example.com", "https://odd.example/", "owner", "uncertain", ""); fetchAllowed(t, odd, "https://odd.example/") {
-		t.Error("an owner instruction from an uncertain split runs")
-	}
-}
-
-func TestThreadPagesTakeMembersOwnWordsAndTheInstructions(t *testing.T) {
-	members := map[string]bool{"dana@example.com": true}
-	signed := func(sender, verdict, text string, own bool) threadEntry {
-		return threadEntry{Kind: entryMail, Mail: &mailEntry{Sender: sender, Signed: "example.com", Verdict: verdict, Instruction: text, Own: own}}
-	}
-	th := &threadRecord{Entries: []threadEntry{
-		signed("Dana@Example.com", "request", "https://request.example/", true),
-		signed("dana@example.com", verdictThreadReply, "https://reply.example/", true),
-		signed("dana@example.com", "context", "https://copy.example/", true),
-		signed("dana@example.com", "request", "https://notown.example/", false),
-		signed("carl@client.example", "request", "https://client.example/", true),
-		signed("dana@example.com", "needs_confirmation", "https://confirm.example/", true),
-		signed("dana@example.com", verdictApproval, "https://approval.example/", true),
-		{Kind: entryMail, Mail: &mailEntry{Sender: "dana@example.com", Verdict: "request", Instruction: "https://unsigned.example/", Own: true}},
-		{Kind: entryMail, Mail: &mailEntry{Sender: "dana@example.com", Signer: "example.com", Verdict: "request", Held: "run", Instruction: "https://run.example/", Own: true}},
-		{Kind: entryMail, Mail: &mailEntry{Sender: "dana@example.com", Signer: "example.com", Verdict: "request", CheckError: true, Instruction: "https://checkerror.example/", Own: true}},
-		{Kind: entryMail},
-	}}
-	keys := threadPages(th, members, []byte("Rates from https://rates.example/daily."))
-	for _, k := range []string{"https://request.example/", "https://reply.example/", "https://copy.example/", "https://rates.example/daily"} {
-		if !slices.Contains(keys, k) {
-			t.Errorf("%s isn't allowed: %q", k, keys)
-		}
-	}
-	if len(keys) != 4 || keys[0] != "https://rates.example/daily" {
-		t.Errorf("keys %q", keys)
-	}
-
-	// The cap holds across every source.
-	long := ""
-	for i := range jobweb.MaxURLs {
-		long += " https://i.example/" + jsonUint(uint64(i))
-	}
-	keys = threadPages(th, members, []byte(long))
-	if len(keys) != jobweb.MaxURLs || slices.Contains(keys, "https://request.example/") {
-		t.Fatalf("%d keys", len(keys))
-	}
-	if err := (&jobweb.Web{Mode: jobweb.ModeFetch, URLs: keys}).Check(); err != nil {
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func TestInstructionTextIsBoundedAtASpace(t *testing.T) {
-	b := []byte(strings.Repeat("a ", maxInstructionScan/2-1) + "https://cut.example/long-path")
-	if got := instructionText(b); len(got) > maxInstructionScan || strings.Contains(got, "cut.example") {
-		t.Fatalf("%d bytes, ends %q", len(got), got[len(got)-20:])
-	}
-}
-
-func jsonUint(n uint64) string {
-	b, _ := json.Marshal(n)
-	return string(b)
 }

@@ -21,8 +21,9 @@ import (
 
 // A worker email's bytes, as Desktop's mail/send/message.rs and body.rs make
 // them: a plain-text body from the agent's markdown, citations as numbered
-// notes over a Sources list, the files the email carries and what each is,
-// the "Open in Fount" link, and the footer (decision 13). The bytes
+// notes over a Sources list, and the files the email carries. You work with
+// an agent from your email alone, so there's no link into Fount
+// (email-only-agents.md C6). The bytes
 // are built once, when a draft or notice is made, and kept; a send posts
 // exactly them (decision 14). The HTML part Desktop adds
 // isn't built here yet: Cloud's emails are text/plain.
@@ -258,18 +259,11 @@ func replySubject(subject string) string {
 	return "Re: " + subject
 }
 
-// outputLine is a file a reply carries, as its Changes list names it
-// (body.rs's ChangedFile): the name it's sent under, never its folders, and
-// "changed", "new" or "unchanged".
-type outputLine struct {
-	Name, Summary string
-}
-
 // renderBody is the agent's markdown as the email's text: each citation
-// [[path?page=N|alias]] becomes [n] over a Sources list, the files carried
-// are listed, as attached or, a result's, in its Changes with what each is,
-// and the "Open in Fount" link closes it.
-func renderBody(markdown string, attached []string, changes []outputLine, link string) string {
+// [[path?page=N|alias]] becomes [n] over a Sources list, and the files
+// carried are listed by the names they're sent under, nothing more
+// (email-only-agents.md C10).
+func renderBody(markdown string, attached []string) string {
 	text, sources := markCitations(markdown)
 	sections := []string{strings.TrimRight(text, " \t\n")}
 	if len(attached) > 0 {
@@ -279,26 +273,12 @@ func renderBody(markdown string, attached []string, changes []outputLine, link s
 		}
 		sections = append(sections, strings.Join(lines, "\n"))
 	}
-	if len(changes) > 0 {
-		lines := []string{"Changes"}
-		for _, c := range changes {
-			line := "- " + c.Name
-			if s := strings.TrimSpace(c.Summary); s != "" {
-				line += ": " + s
-			}
-			lines = append(lines, line)
-		}
-		sections = append(sections, strings.Join(lines, "\n"))
-	}
 	if len(sources) > 0 {
 		lines := []string{"Sources"}
 		for i, s := range sources {
 			lines = append(lines, fmt.Sprintf("[%d] %s", i+1, s))
 		}
 		sections = append(sections, strings.Join(lines, "\n"))
-	}
-	if link != "" {
-		sections = append(sections, "Open in Fount: "+link)
 	}
 	return strings.Join(sections, "\n\n") + "\n"
 }

@@ -132,14 +132,12 @@ type threadEntry struct {
 	// here too. Proposed and Decided are a turn's from before jobs only read
 	// the worker's Files: the changes it proposed (jobs/<job id>/proposed/),
 	// by the path each would have in the worker root, and what became of
-	// each one decided. They are only shown. Summaries are what the job said
-	// changed in each of its outputs, by tree path (keepOutputSummaries).
-	JobID     string            `json:"jobId,omitempty"`
-	State     string            `json:"state,omitempty"`
-	Outputs   []string          `json:"outputs,omitempty"`
-	Summaries map[string]string `json:"summaries,omitempty"`
-	Proposed  []string          `json:"proposed,omitempty"`
-	Decided   map[string]string `json:"decided,omitempty"`
+	// each one decided. They are only shown.
+	JobID    string            `json:"jobId,omitempty"`
+	State    string            `json:"state,omitempty"`
+	Outputs  []string          `json:"outputs,omitempty"`
+	Proposed []string          `json:"proposed,omitempty"`
+	Decided  map[string]string `json:"decided,omitempty"`
 	// An event's code and arguments: fixed text, filled in when shown.
 	Code string            `json:"code,omitempty"`
 	Args map[string]string `json:"args,omitempty"`
@@ -154,9 +152,6 @@ type threadEntry struct {
 	// that asked it in JobID.
 	WaitID string `json:"waitId,omitempty"`
 	Detail string `json:"detail,omitempty"`
-	// Fetch makes the question a request to fetch this page, which a member
-	// approves in the app alone (webaccess.go).
-	Fetch string `json:"fetch,omitempty"`
 	// Once settled, how (question.go); Forward once forwarded.
 	Answer  *questionAnswer  `json:"answer,omitempty"`
 	Forward *questionForward `json:"forward,omitempty"`
@@ -356,25 +351,24 @@ type jobView struct {
 // failed when it fails. A job the thread already saw end is never changed
 // again: a cancel the thread recorded stands even if the job finished first.
 // left lists what a finished job left. It reports whether anything changed.
-// jobFiles are what a finished job left: its outbox and what changed in each
-// file, and its turn summary, nil when its events have none that holds.
+// jobFiles are what a finished job left: its outbox, and its turn summary,
+// nil when its events have none that holds.
 type jobFiles struct {
-	outputs   []string
-	summaries map[string]string
-	turn      *turnSummary
-	enclave   *RunnerEnclave
+	outputs []string
+	turn    *turnSummary
+	enclave *RunnerEnclave
 }
 
 // endTurn fills an ended turn from what its job left, and asks the question
 // the job ended on.
 func (th *threadRecord) endTurn(e *threadEntry, f jobFiles, rev uint64, now time.Time) error {
-	e.State, e.Outputs, e.Summaries, e.Enclave = turnDone, f.outputs, f.summaries, f.enclave
+	e.State, e.Outputs, e.Enclave = turnDone, f.outputs, f.enclave
 	if f.turn == nil {
 		return nil
 	}
 	e.Text, e.Steps = f.turn.Text, f.turn.Steps
 	if q := f.turn.Question; q != nil {
-		_, err := th.push(rev, now, threadEntry{Kind: entryQuestion, JobID: e.JobID, State: questionOpen, WaitID: q.WaitID, Text: q.Text, Detail: q.Detail, Fetch: q.Fetch, AskedOf: th.requesterOf(e.JobID)})
+		_, err := th.push(rev, now, threadEntry{Kind: entryQuestion, JobID: e.JobID, State: questionOpen, WaitID: q.WaitID, Text: q.Text, Detail: q.Detail, AskedOf: th.requesterOf(e.JobID)})
 		return err
 	}
 	return nil
@@ -440,7 +434,12 @@ func (th *threadRecord) followJobs(jobs map[string]jobView, left func(jobID stri
 				live.State = turnCancelled
 			}
 		}
-		if cur.State == JobFailed {
+		switch {
+		case cur.State == JobFailed && cur.Error == errJobTimedOut.Error():
+			if err := th.event(rev, now, eventJobTimedOut, map[string]string{"jobId": j.ID}); err != nil {
+				return changed, err
+			}
+		case cur.State == JobFailed:
 			args := map[string]string{"jobId": j.ID}
 			if cur.Error != "" {
 				args["error"] = cur.Error
@@ -499,8 +498,6 @@ func (c *Coordinator) follow(t *Tree, th *threadRecord) (bool, error) {
 	left := func(jobID string) jobFiles {
 		var f jobFiles
 		f.outputs = t.List(jobOutbox(jobID))
-		// Summaries that don't read are left out, as a job without them.
-		_, _ = readJSON(t, outputSummariesPath(jobID), &f.summaries)
 		if events, err := t.Read(prefixJobs + jobID + "/events.jsonl"); err == nil {
 			// A summary that doesn't hold is dropped; the error would quote
 			// nothing, but the turn shows its state and files without it.
@@ -631,7 +628,6 @@ type attachmentView struct {
 	// Source is the worker-root path of the given file an outbox file is a
 	// copy of, edited or not.
 	Source string `json:"source,omitempty"`
-	Note   string `json:"note,omitempty"`
 }
 
 type eventView struct {
@@ -731,7 +727,7 @@ func (th *threadRecord) display(since uint64) []DisplayEntry {
 				v.Steps = []workStep{}
 			}
 			for _, p := range e.Outputs {
-				v.Files = append(v.Files, attachmentView{Name: path.Base(p), Path: p, Note: e.Summaries[p], Source: th.sources[e.JobID][p].Path})
+				v.Files = append(v.Files, attachmentView{Name: path.Base(p), Path: p, Source: th.sources[e.JobID][p].Path})
 			}
 			for _, p := range e.Proposed {
 				// Accepting or discarding a proposal removed its file.
@@ -768,6 +764,8 @@ func eventText(code string, args map[string]string) string {
 			return "The job failed: " + args["error"]
 		}
 		return "The job failed."
+	case eventJobTimedOut:
+		return timedOutText
 	}
 	return strings.ReplaceAll(code, "_", " ")
 }

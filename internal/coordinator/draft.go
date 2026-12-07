@@ -56,12 +56,9 @@ type draftEntry struct {
 	// its job's outbox (jobs/<job id>/outbox/). FileHashes are each one's
 	// SHA-256, hex. Sources are the files the job was given that an outbox
 	// file is a copy of, edited or not, by its path (keepOutboxSources).
-	// Summaries are what the job said changed in each outbox file, by its
-	// path (keepOutputSummaries).
 	Files      []string                `json:"files,omitempty"`
 	FileHashes map[string]string       `json:"fileHashes,omitempty"`
 	Sources    map[string]outboxSource `json:"sources,omitempty"`
-	Summaries  map[string]string       `json:"summaries,omitempty"`
 	// Names are the names the email carries files under where they aren't
 	// their own, by path: a later version of a file sent before on the
 	// thread, "Q3 report v2.xlsx" (versionName).
@@ -259,10 +256,15 @@ func (c *Coordinator) afterFollow(t *Tree, th *threadRecord, now time.Time) (boo
 		changed = changed || made
 	}
 	for _, j := range th.Jobs {
-		if j.State == JobFailed {
-			if err := c.threadNotice(t, th, mb, rs, mailable, noticeJobFailed, j.ID, now); err != nil {
-				return false, err
-			}
+		if j.State != JobFailed {
+			continue
+		}
+		kind := noticeJobFailed
+		if th.timedOut(j.ID) {
+			kind = noticeJobTimedOut
+		}
+		if err := c.threadNotice(t, th, mb, rs, mailable, kind, j.ID, now); err != nil {
+			return false, err
 		}
 	}
 	asked, err := c.askQuestions(t, th, mb, rs, s, mailable, rev, now)
@@ -279,6 +281,20 @@ func (c *Coordinator) afterFollow(t *Tree, th *threadRecord, now time.Time) (boo
 func isRefusal(err error) bool {
 	var r refusal
 	return errors.As(err, &r)
+}
+
+// eventJobTimedOut records a job stopped at agentJobLimit on its thread.
+const eventJobTimedOut = "job_timed_out"
+
+// timedOutText is what a job stopped at agentJobLimit says on its thread.
+// Its owners get the noticeJobTimedOut email instead of noticeJobFailed's.
+const timedOutText = "This took longer than 30 minutes and was stopped. Nothing was changed."
+
+// timedOut says jobID was stopped at agentJobLimit.
+func (th *threadRecord) timedOut(jobID string) bool {
+	return slices.ContainsFunc(th.Entries, func(e threadEntry) bool {
+		return e.Kind == entryEvent && e.Code == eventJobTimedOut && e.Args["jobId"] == jobID
+	})
 }
 
 // asked says a job's turn ended on a question, which isn't a reply, or that
@@ -355,12 +371,6 @@ func (c *Coordinator) resultDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *re
 				}
 				d.Sources[p] = src
 			}
-			if s, ok := turn.Summaries[p]; ok {
-				if d.Summaries == nil {
-					d.Summaries = map[string]string{}
-				}
-				d.Summaries[p] = s
-			}
 		}
 	}
 	id, err := th.push(rev, now, threadEntry{Kind: entryDraft, JobID: turn.JobID, Draft: d})
@@ -369,7 +379,7 @@ func (c *Coordinator) resultDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *re
 	}
 	err = c.buildDraft(t, th, mb, rs, id, d, 1, now)
 	if isRefusal(err) && len(d.Files) > 0 {
-		d.Files, d.Sources, d.Summaries = nil, nil, nil
+		d.Files, d.Sources = nil, nil
 		err = c.buildDraft(t, th, mb, rs, id, d, 1, now)
 	}
 	if isRefusal(err) || errors.Is(err, ErrInvalid) {
@@ -429,17 +439,12 @@ func (c *Coordinator) buildDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *rep
 		files = append(files, outFile{Name: name, Data: data})
 		names = append(names, name)
 	}
-	// A result's files are named once, in its Changes list.
-	attached, outputs := names, []outputLine(nil)
-	if d.Content == draftContentResult {
-		attached, outputs = nil, d.outputLines(names)
-	}
 	parts := []string{sendKindReply, draftID, fmt.Sprint(d.DraftRev), fmt.Sprint(attempt)}
 	r := &sendRecord{
 		ID: c.sendID(th.WorkerID, parts...), Kind: sendKindReply, ThreadID: th.ID, DraftID: draftID,
 		DraftRev: d.DraftRev, Attempt: attempt, State: sendDraft, To: d.To,
 	}
-	text := renderBody(d.Text, attached, outputs, c.openLink(th))
+	text := renderBody(d.Text, names)
 	raw, err := c.buildOut(t, th, mb, r, parts, d.Subject, d.InReplyTo, d.References, text, files, now)
 	if err != nil {
 		return err
@@ -491,33 +496,6 @@ func (th *threadRecord) versionName(draftID, name, hash string) string {
 	return fmt.Sprintf("%s v%d%s", stem, n, ext)
 }
 
-// outputLines are d's files as its reply lists them, by the names in names:
-// what the job said changed in each, or else changed from the file it is a
-// copy of, or new. A Context file sent unchanged is unchanged whatever the
-// job said. A member's save of a file is the file it replaced, changed.
-func (d *draftEntry) outputLines(names []string) []outputLine {
-	var out []outputLine
-	for i, p := range d.Files {
-		from := p
-		summary := "new"
-		if src, ok := d.Sources[from]; ok {
-			summary = "changed"
-			if d.FileHashes[p] == src.SHA256 {
-				out = append(out, outputLine{Name: names[i], Summary: "unchanged"})
-				continue
-			}
-		}
-		out = append(out, outputLine{Name: names[i], Summary: cmp.Or(d.Summaries[from], summary)})
-	}
-	return out
-}
-
-// openLink is a reply's "Open in Fount" link to th: ids only, in the
-// fragment, which the page never sends to its server.
-func (c *Coordinator) openLink(th *threadRecord) string {
-	return c.cfg.OpenBase + "/t#" + th.WorkerID + "/" + th.ID
-}
-
 // binding is the hash an email approval is bound to (m4 §3.3): the
 // recipients, each file by name and content, and the bytes.
 func binding(to, paths []string, files []outFile, hash string) string {
@@ -536,8 +514,9 @@ func binding(to, paths []string, files []outFile, hash string) string {
 // (mailableOwners) about something on it, without content, each with an id
 // from what it is about and to whom, so each goes once.
 const (
-	noticeJobFailed = "job_failed"
-	noticeBounced   = "send_failed"
+	noticeJobFailed   = "job_failed"
+	noticeJobTimedOut = "job_timed_out"
+	noticeBounced     = "send_failed"
 	// noticeUnread and noticeRestored tell an owner their email wasn't run
 	// (notRunNotice).
 	noticeUnread   = "mail_unread"
@@ -545,10 +524,11 @@ const (
 )
 
 var noticeText = map[string][2]string{
-	noticeJobFailed: {"Your request to %s failed", "%s couldn't finish your request, and nothing was changed. Please send it again."},
-	noticeBounced:   {"An email from %s wasn't delivered", "An email from %s didn't reach everyone it was for."},
-	noticeUnread:    {"Your email to %s wasn't worked on", "%s couldn't read your email, so nothing was done with it. Please send it again."},
-	noticeRestored:  {"Your email to %s wasn't worked on", "Fount was restored from a backup, and %s may have worked on your email before, so it wasn't run again. Send it again if nothing came of it."},
+	noticeJobFailed:   {"Your request to %s failed", "%s couldn't finish your request, and nothing was changed. Please send it again."},
+	noticeJobTimedOut: {"Your request to %s was stopped", "Your request to %s took longer than 30 minutes and was stopped. Nothing was changed."},
+	noticeBounced:     {"An email from %s wasn't delivered", "An email from %s didn't reach everyone it was for."},
+	noticeUnread:      {"Your email to %s wasn't worked on", "%s couldn't read your email, so nothing was done with it. Please send it again."},
+	noticeRestored:    {"Your email to %s wasn't worked on", "Fount was restored from a backup, and %s may have worked on your email before, so it wasn't run again. Send it again if nothing came of it."},
 }
 
 // notRunReason is what an owner's email that couldn't run says on its
@@ -680,7 +660,7 @@ func draftViews(head entryHead, th *threadRecord, e threadEntry) []DisplayEntry 
 	}
 	var files []attachmentView
 	for _, p := range d.Files {
-		a := attachmentView{Name: d.sentName(p), Path: p, Note: d.Summaries[p]}
+		a := attachmentView{Name: d.sentName(p), Path: p}
 		if src, ok := d.Sources[p]; ok {
 			a.Source = src.Path
 		}
@@ -693,12 +673,8 @@ func draftViews(head entryHead, th *threadRecord, e threadEntry) []DisplayEntry 
 		// the order of d's.
 		sent = prefixRoot + th.rootThreadDir() + d.Folder + "/"
 		files = nil
-		for i, p := range d.SentFiles {
-			a := attachmentView{Name: path.Base(p), Path: p}
-			if len(d.SentFiles) == len(d.Files) {
-				a.Note = d.Summaries[d.Files[i]]
-			}
-			files = append(files, a)
+		for _, p := range d.SentFiles {
+			files = append(files, attachmentView{Name: path.Base(p), Path: p})
 		}
 	}
 	out := []DisplayEntry{v}

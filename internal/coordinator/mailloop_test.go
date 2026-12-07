@@ -298,9 +298,11 @@ type mailRunner struct {
 	exits []int
 	// webs is each agent job's web rule, as its broker gets it.
 	webs []*jobweb.Web
+	// block makes each agent job, after act, run until its context ends.
+	block bool
 }
 
-func (r *mailRunner) Run(_ context.Context, _, _ string, job JobDirs) (RunResult, error) {
+func (r *mailRunner) Run(ctx context.Context, _, _ string, job JobDirs) (RunResult, error) {
 	if job.Mode == jobwire.ModeIndex {
 		return RunResult{}, os.MkdirAll(job.Index, dirMode)
 	}
@@ -333,13 +335,17 @@ func (r *mailRunner) Run(_ context.Context, _, _ string, job JobDirs) (RunResult
 		return nil
 	})
 	r.indexes, r.sessions = append(r.indexes, index), append(r.sessions, rj.SessionID)
-	events, act, exit := r.events, r.act, 0
+	events, act, exit, block := r.events, r.act, 0, r.block
 	if len(r.exits) > 0 {
 		exit, r.exits = r.exits[0], r.exits[1:]
 	}
 	r.mu.Unlock()
 	if act != nil {
 		act(job.Workspace)
+	}
+	if block {
+		<-ctx.Done()
+		return RunResult{Events: events}, ctx.Err()
 	}
 	return RunResult{Events: events, ExitCode: exit}, nil
 }

@@ -86,7 +86,7 @@ func (c *Coordinator) dropOldThread(t *Tree, id string, now time.Time) error {
 			}
 			e.Draft.State, e.Draft.Discarded, e.Rev = draftDiscarded, &decidedBy{By: "Fount Cloud", At: now}, rev
 			changed = true
-		case e.Kind == entryQuestion && e.State == questionOpen && e.InFount && e.Fetch == "":
+		case e.Kind == entryQuestion && e.State == questionOpen && e.InFount:
 			e.State, e.Rev = questionClosed, rev
 			changed = true
 		}

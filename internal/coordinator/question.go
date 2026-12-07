@@ -143,7 +143,7 @@ func (c *Coordinator) answerByMail(th *threadRecord, sender, text, jobID string,
 		return nil, nil
 	}
 	q := th.waitingQuestion()
-	if q == nil || q.Fetch != "" {
+	if q == nil {
 		return nil, nil
 	}
 	text = strings.TrimSpace(text)
@@ -194,13 +194,11 @@ func (th *threadRecord) closeQuestions(rev uint64) {
 // once settled, the answer.
 type questionView struct {
 	entryHead
-	WaitID   string `json:"waitId,omitempty"`
-	State    string `json:"state"`
-	Question string `json:"question"`
-	Detail   string `json:"detail,omitempty"`
-	// Fetch is the page a fetch approval asks about.
-	Fetch  string              `json:"fetch,omitempty"`
-	Answer *questionAnswerView `json:"answer,omitempty"`
+	WaitID   string              `json:"waitId,omitempty"`
+	State    string              `json:"state"`
+	Question string              `json:"question"`
+	Detail   string              `json:"detail,omitempty"`
+	Answer   *questionAnswerView `json:"answer,omitempty"`
 	// Forwarded is who the question was forwarded to, and DraftID the draft
 	// it is sent as. Desktop shows that draft as its own entry.
 	Forwarded string `json:"forwarded,omitempty"`
@@ -226,7 +224,7 @@ type questionAnswerView struct {
 }
 
 func questionIn(head entryHead, e threadEntry) questionView {
-	v := questionView{entryHead: head, WaitID: e.WaitID, State: e.State, Question: e.Text, Detail: e.Detail, Fetch: e.Fetch, AskedOf: e.AskedOf, Emailed: e.Emailed != nil}
+	v := questionView{entryHead: head, WaitID: e.WaitID, State: e.State, Question: e.Text, Detail: e.Detail, AskedOf: e.AskedOf, Emailed: e.Emailed != nil}
 	if a := e.Answer; a != nil {
 		by := "You"
 		if a.Via == viaEmail {

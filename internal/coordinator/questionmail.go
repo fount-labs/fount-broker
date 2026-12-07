@@ -51,14 +51,11 @@ func (c *Coordinator) askQuestions(t *Tree, th *threadRecord, mb *Mailbox, rs *r
 		}
 		if q.Emailed == nil && !q.InFount {
 			changed = true
-			switch {
-			case q.Fetch != "":
-				q.InFount = true
-			case answersByMail(th, s, mailable, q.AskedOf):
+			if answersByMail(th, s, mailable, q.AskedOf) {
 				if err := c.emailQuestion(t, th, mb, rs, q, rev, now); err != nil {
 					return false, err
 				}
-			default:
+			} else {
 				q.State, q.Rev = questionClosed, rev
 			}
 		}

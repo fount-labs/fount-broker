@@ -195,6 +195,8 @@ func (c *Coordinator) applyWorkerOp(device, workerID string, env workerOpEnvelop
 		return c.applyReplyMode(device, workerID, env)
 	case env.Kind == "setWebAccess":
 		return c.applyWebAccess(device, workerID, env)
+	case env.Kind == "setModel":
+		return c.applyModel(device, workerID, env)
 	}
 	return OpResult{}, fmt.Errorf("%w: no worker operation %q", ErrInvalid, env.Kind)
 }

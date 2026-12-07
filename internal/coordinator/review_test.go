@@ -81,49 +81,14 @@ func TestATurnsOutputsAreReviewWithoutAReply(t *testing.T) {
 	}
 }
 
-func TestRenderBodyListsOutputsAndTheLink(t *testing.T) {
-	got := renderBody("See [[files/q3.pdf?page=4]].\n", nil,
-		[]outputLine{{Name: "Q3 report v2.xlsx", Summary: "changed"}, {Name: "notes.md", Summary: "new"}, {Name: "guide.md", Summary: "unchanged"}}, "https://fount.sh/t#w_1/thr_2")
-	want := "See [1].\n\nChanges\n- Q3 report v2.xlsx: changed\n- notes.md: new\n- guide.md: unchanged\n\n" +
-		"Sources\n[1] q3.pdf, page 4\n\nOpen in Fount: https://fount.sh/t#w_1/thr_2\n"
+func TestRenderBodyListsOutputNamesAndNoLink(t *testing.T) {
+	got := renderBody("See [[files/q3.pdf?page=4]].\n", []string{"Q3 report v2.xlsx", "notes.md"})
+	want := "See [1].\n\nAttached\n- Q3 report v2.xlsx\n- notes.md\n\nSources\n[1] q3.pdf, page 4\n"
 	if got != want {
 		t.Fatalf("body\n%q\nwant\n%q", got, want)
 	}
-	if got := renderBody("Here.", []string{"a.md"}, nil, ""); got != "Here.\n\nAttached\n- a.md\n" {
-		t.Fatalf("a non-result body %q", got)
-	}
-	if got := renderBody("Done.", nil, nil, ""); got != "Done.\n" {
+	if got := renderBody("Done.", nil); got != "Done.\n" {
 		t.Fatalf("bare body %q", got)
-	}
-}
-
-func TestOutputLinesSayWhatEachFileIs(t *testing.T) {
-	out := "jobs/j_1/outbox/"
-	d := &draftEntry{
-		Files: []string{out + "report.xlsx", out + "guide.md", out + "new.md"},
-		FileHashes: map[string]string{
-			out + "report.xlsx": "h2", out + "guide.md": "g1", out + "new.md": "n1",
-		},
-		Sources: map[string]outboxSource{
-			out + "report.xlsx": {Path: "threads/1 Q3/01 x/report.xlsx", SHA256: "h1"},
-			out + "guide.md":    {Path: "files/guide.md", SHA256: "g1", Same: true},
-		},
-	}
-	names := []string{"report v2.xlsx", "guide.md", "new.md"}
-	got := d.outputLines(names)
-	want := []outputLine{{"report v2.xlsx", "changed"}, {"guide.md", "unchanged"}, {"new.md", "new"}}
-	if !slices.Equal(got, want) {
-		t.Fatalf("lines %v, want %v", got, want)
-	}
-	// What the job said changed replaces "changed" and "new"; an unchanged
-	// file stays unchanged.
-	d.Summaries = map[string]string{
-		out + "report.xlsx": "Reconciled March.", out + "guide.md": "Tidied.", out + "new.md": "Listed the open items.",
-	}
-	got = d.outputLines(names)
-	want = []outputLine{{"report v2.xlsx", "Reconciled March."}, {"guide.md", "unchanged"}, {"new.md", "Listed the open items."}}
-	if !slices.Equal(got, want) {
-		t.Fatalf("lines with summaries %v, want %v", got, want)
 	}
 }
 
@@ -158,9 +123,10 @@ func TestOutputsAreVersionNamedOnTheirThread(t *testing.T) {
 	}
 }
 
-// A mail job's reply, sent by the agent, carries its outputs and says what
-// each is: an edit of the email's message, a Context file it wrote, and an
-// unchanged copy of a Context file. An unchanged copy of the thread's own
+// A mail job's reply, sent by the agent, carries its outputs and lists them
+// by name alone: an edit of the email's message, a Context file it wrote, and
+// an unchanged copy of a Context file. What a job writes to
+// scratch/outputs.json is never read. An unchanged copy of the thread's own
 // file stays out. The thread is Idle, and asks a device that hasn't read it
 // to look at the outputs.
 func TestAnAgentsReplyListsItsOutputsUntilRead(t *testing.T) {
@@ -198,43 +164,29 @@ func TestAnAgentsReplyListsItsOutputsUntilRead(t *testing.T) {
 	}
 	r.pass()
 	raw := strings.ReplaceAll(string(r.send.raw[d.MessageID]), "=\r\n", "")
-	link := "Open in Fount: https://fount.sh/t#" + r.w.ID + "/" + th.ID
-	changes := "Changes\r\n- guide.md: unchanged\r\n- ledger.md: Started the Q3 ledger.\r\n- message v2.md: Added a note to the message."
-	for _, want := range []string{changes, `filename="ledger.md"`, link} {
+	listed := "Attached\r\n- guide.md\r\n- ledger.md\r\n- message v2.md\r\n"
+	for _, want := range []string{listed, `filename="ledger.md"`} {
 		if !strings.Contains(raw, want) {
 			t.Errorf("the reply lacks %q:\n%s", want, raw)
 		}
 	}
-	if strings.Contains(raw, "outputs.json") {
-		t.Errorf("the summaries went with the reply:\n%s", raw)
+	if strings.Contains(raw, "Open in Fount") || strings.Contains(raw, "/t#") {
+		t.Errorf("the reply links into Fount:\n%s", raw)
 	}
-	// The summaries stay with the outputs: on the turn's files, the draft's
-	// and the sent email's.
-	notes := map[string][]string{}
-	for _, e := range th.display(0) {
-		var files []attachmentView
-		switch v := e.(type) {
-		case turnView:
-			files = v.Files
-		case draftView:
-			files = v.Files
-		case mailOutView:
-			files = v.Files
-		default:
-			continue
-		}
-		for _, f := range files {
-			notes[f.Name] = append(notes[f.Name], f.Note)
+	for _, unwanted := range []string{"outputs.json", "Started the Q3 ledger", "Added a note", "Changes", "unchanged"} {
+		if strings.Contains(raw, unwanted) {
+			t.Errorf("the reply has %q:\n%s", unwanted, raw)
 		}
 	}
-	ledger := "Started the Q3 ledger."
-	if got := notes["ledger.md"]; !slices.Equal(got, []string{ledger, ledger, ledger}) {
-		t.Errorf("ledger.md's notes %q (all %v)", got, notes)
+	if err := r.c.view(r.w.ID, anyDevice, func(tr *Tree) error {
+		if !tr.Has(out+"ledger.md") || tr.Has("jobs/"+job+"/summaries.json") {
+			t.Error("the job's summaries were kept, or its outputs weren't")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
-	if got := notes["guide.md"]; !slices.Equal(got, []string{"", "", ""}) {
-		t.Errorf("an unchanged copy has notes %q", got)
-	}
-	if strings.Contains(raw, "Attached\r\n") {
+	if strings.Count(raw, "- ledger.md") != 1 {
 		t.Errorf("a result names its files twice:\n%s", raw)
 	}
 	if data, _ := r.c.ReadFile(r.w.ID, prefixRoot+"files/ledger.md"); data != nil {

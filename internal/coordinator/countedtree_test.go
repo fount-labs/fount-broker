@@ -788,13 +788,13 @@ func TestNarrowingWebAccessIsCounted(t *testing.T) {
 	r := newCountedRig(t)
 	w, _ := r.worker()
 	before := r.v.count().Count
-	if res := r.workerOp(w.ID, "op_web1", "setWebAccess", webAccessArgs{Mode: "search"}); !res.OK {
+	if res := r.workerOp(w.ID, "op_web1", "setWebAccess", webAccessArgs{Mode: "off"}); !res.OK {
 		t.Fatalf("setWebAccess: %+v", res)
 	}
 	if got := r.v.count().Count; got != before+1 {
 		t.Fatalf("narrowing left the vault at %d, from %d", got, before)
 	}
-	if res := r.workerOp(w.ID, "op_web2", "setWebAccess", webAccessArgs{Mode: "fetch", BaseRevision: 1}); !res.OK {
+	if res := r.workerOp(w.ID, "op_web2", "setWebAccess", webAccessArgs{Mode: "search", BaseRevision: 1}); !res.OK {
 		t.Fatalf("setWebAccess: %+v", res)
 	}
 	if got := r.v.count().Count; got != before+1 {

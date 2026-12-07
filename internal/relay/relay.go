@@ -250,9 +250,7 @@ func (r *Relay) openSocket(ctx context.Context, id string, credentials map[strin
 type jobGate = func(dest string, body []byte) (func([]byte), error)
 
 // serveJob answers on a job's socket until ctx ends, one broker per
-// connection, all holding the job's vault and enforcing its gate. The gate is
-// one for the job, so a page one connection's search found may be fetched on
-// another.
+// connection, all holding the job's vault and enforcing its gate.
 func (r *Relay) serveJob(ctx context.Context, l net.Listener, vault *broker.Vault, gate jobGate) {
 	stop := context.AfterFunc(ctx, func() { l.Close() })
 	defer stop()

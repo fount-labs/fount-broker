@@ -67,6 +67,7 @@ var opRoles = map[string]Role{
 	// What leaves by email and to whom: the worker's settings.
 	"setReplyMode": RoleAdmin,
 	"setWebAccess": RoleAdmin,
+	"setModel":     RoleAdmin,
 	"setPaused":    RoleAdmin,
 }
 

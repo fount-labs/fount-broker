@@ -305,6 +305,13 @@ type MailView struct {
 	// setWebAccess's base.
 	Web         string `json:"web"`
 	WebRevision uint64 `json:"webRevision"`
+	// Model and ModelRevision are the worker's model (agentmodel.go), ""
+	// for DefaultModel, and setModel's base. Models are those setModel
+	// takes; DefaultModel is the coordinator's, "" with none.
+	Model         string   `json:"model"`
+	ModelRevision uint64   `json:"modelRevision"`
+	Models        []string `json:"models"`
+	DefaultModel  string   `json:"defaultModel,omitempty"`
 }
 
 func (c *Coordinator) mailView(device, workerID string) (MailView, error) {
@@ -322,7 +329,14 @@ func (c *Coordinator) mailView(device, workerID string) (MailView, error) {
 		if err != nil {
 			return err
 		}
-		v = MailView{Address: mb.Address, Owners: c.ownersOf(workerID, mb.Address), MailSettings: *s, Web: ws.Mode, WebRevision: ws.Revision}
+		ms, err := loadModelSettings(t)
+		if err != nil {
+			return err
+		}
+		v = MailView{
+			Address: mb.Address, Owners: c.ownersOf(workerID, mb.Address), MailSettings: *s, Web: ws.Mode, WebRevision: ws.Revision,
+			Model: ms.Model, ModelRevision: ms.Revision, Models: agentModelIDs(), DefaultModel: c.defaultModel(),
+		}
 		if v.Owners == nil {
 			v.Owners = []string{}
 		}
