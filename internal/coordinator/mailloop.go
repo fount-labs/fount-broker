@@ -980,10 +980,11 @@ func writeMailFolder(t *Tree, dir string, msg *mail.Message, in intook) error {
 }
 
 // whyDropped is why an owner's email is dropped without being run, or empty
-// when it may run. A paused worker does nothing with its mail (TODO edge:
-// refuse it at delivery, 550 "This agent is paused"); a lapsed account's
-// waits (syncMail). An owner's signed mail otherwise always runs: credits are
-// the only limit.
+// when it may run. The edge refuses mail to a paused worker at delivery (550
+// "This agent is paused", edge 4398dec); this drops what it took before the
+// pause reached it (PauseUnsent) or the coordinator saw its answer. A lapsed
+// account's mail waits (syncMail). An owner's signed mail otherwise always
+// runs: credits are the only limit.
 func (c *Coordinator) whyDropped(s *MailSettings, paused pause) string {
 	if paused == pausePaused || s.Paused {
 		return "the email agent is paused"
