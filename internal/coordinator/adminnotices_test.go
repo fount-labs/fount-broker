@@ -8,8 +8,14 @@ import (
 )
 
 // withTeam makes r's worker's account a team of members, as its log would
-// reduce to.
+// reduce to. A member m_x with an account has verified x@example.com,
+// whatever the list says.
 func (r *sendRig) withTeam(members ...*Member) {
+	for _, m := range members {
+		if m.Account != "" && m.Account != r.w.Account {
+			r.c.noteVerifiedEmail(m.Account, strings.TrimPrefix(m.ID, "m_")+"@example.com")
+		}
+	}
 	r.c.mu.Lock()
 	defer r.c.mu.Unlock()
 	r.c.state.Teams[r.w.Account] = &Team{ID: r.w.Account, state: &teamState{members: members}}

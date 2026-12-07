@@ -121,7 +121,7 @@ func (c *Coordinator) ExportWorker(device, workerID string) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := th.withReply(t); err != nil {
+		if err := c.withReply(t, th); err != nil {
 			return nil, err
 		}
 		if err := th.withSources(t); err != nil {

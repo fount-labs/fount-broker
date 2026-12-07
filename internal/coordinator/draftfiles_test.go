@@ -28,8 +28,11 @@ func newDraftFileRig(t *testing.T, mode string) *draftFileRig {
 	if err := f.tt.push(f.owner, "acme", nil); err != nil {
 		t.Fatal(err)
 	}
+	f.c.noteVerifiedEmail("acme", "dana@example.com")
+	f.c.noteVerifiedEmail("maria", "maria@example.com")
+	f.c.noteVerifiedEmail("dev", "dev@firm.example")
 	mb := newMailbox(t, testWorkerAddr)
-	if err := f.c.SetMailbox(f.w1.ID, mb, []Requester{{Address: "dana@example.com"}, {Address: "maria@example.com"}}); err != nil {
+	if err := f.c.SetMailbox(f.w1.ID, mb); err != nil {
 		t.Fatal(err)
 	}
 	if mode != "" {
@@ -300,7 +303,7 @@ func TestEveryReviewerIsNotifiedOfADraft(t *testing.T) {
 		return to, bodies
 	}
 	to, bodies := notices()
-	if len(to) != 2 || !strings.Contains(strings.Join(to, ","), "maria@example.com") || strings.Contains(strings.Join(to, ","), "dev@firm.example") {
+	if len(to) != 3 || !strings.Contains(strings.Join(to, ","), "maria@example.com") || !strings.Contains(strings.Join(to, ","), "dev@firm.example") {
 		t.Fatalf("notices went to %v", to)
 	}
 	for _, b := range bodies {
@@ -310,7 +313,7 @@ func TestEveryReviewerIsNotifiedOfADraft(t *testing.T) {
 	}
 	// A save makes a new draft_rev and no new notices.
 	r.save(t, r.reviewer, r.report, 1, "edited")
-	if to, _ := notices(); len(to) != 2 {
+	if to, _ := notices(); len(to) != 3 {
 		t.Fatalf("notices after a save: %v", to)
 	}
 }

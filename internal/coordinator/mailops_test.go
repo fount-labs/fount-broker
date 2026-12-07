@@ -5,102 +5,65 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
-	"strings"
+	"slices"
 	"testing"
 	"time"
 )
 
-// Each part of the mail settings has its own revision (decision 5): a stale
-// base is refused, and changes to different parts don't refuse each other.
-func TestMailSettingsOpsNameTheirRevision(t *testing.T) {
+// setPaused names the pause's revision (decision 5): a stale base is
+// refused, a retry answers as the first time.
+func TestSetPausedNamesItsRevision(t *testing.T) {
 	r := newMailRig(t, MailConfig{})
 	w, _ := r.worker()
-	s := r.settings(w.ID)
-	if s.AutoRunRev != 1 || s.RequestersRev != 1 {
-		t.Fatalf("%+v", s)
+	if res := r.workerOp(w.ID, "op_a", "setPaused", switchArgs{On: true}); !res.OK || res.Revision != 1 {
+		t.Fatalf("setPaused: %+v", res)
 	}
-	// Two reviewers, both having seen the same settings.
-	if res := r.workerOp(w.ID, "op_a", "addRequester", requesterArgs{Address: "lee@client.example", BaseRevision: 1}); !res.OK || res.Revision != 2 {
-		t.Fatalf("addRequester: %+v", res)
-	}
-	if res := r.workerOp(w.ID, "op_b", "setAutoRun", switchArgs{On: false, BaseRevision: 1}); !res.OK || res.Revision != 2 {
-		t.Fatalf("setAutoRun on another part: %+v", res)
-	}
-	if res := r.workerOp(w.ID, "op_c", "addRequester", requesterArgs{Address: "kim@client.example", BaseRevision: 1}); res.OK || res.Code != CodeWorkerChanged || res.Revision != 2 {
+	if res := r.workerOp(w.ID, "op_b", "setPaused", switchArgs{On: false}); res.OK || res.Code != CodeWorkerChanged || res.Revision != 1 {
 		t.Fatalf("a stale base: %+v", res)
 	}
-	if res := r.workerOp(w.ID, "op_a", "addRequester", requesterArgs{Address: "lee@client.example", BaseRevision: 1}); !res.OK || res.Revision != 2 {
+	if res := r.workerOp(w.ID, "op_a", "setPaused", switchArgs{On: true}); !res.OK || res.Revision != 1 {
 		t.Fatalf("a retry answers as the first time: %+v", res)
 	}
-	if res := r.workerOp(w.ID, "op_a", "addRequester", requesterArgs{Address: "kim@client.example", BaseRevision: 2}); res.Code != CodeOpIDReused {
-		t.Fatalf("an opId reused: %+v", res)
-	}
-	for _, tc := range []struct {
-		address string
-		code    OpCode
-	}{
-		{"lee@client.example", CodeAlreadyRequester},
-		{"other@fountbox.com", CodeFountboxAddress},
-	} {
-		if res := r.workerOp(w.ID, "op_"+strings.Split(tc.address, "@")[0], "addRequester", requesterArgs{Address: tc.address, BaseRevision: 2}); res.Code != tc.code {
-			t.Errorf("%s: %+v, want %s", tc.address, res, tc.code)
-		}
-	}
-	raw, _ := json.Marshal(requesterArgs{Address: "not an address", BaseRevision: 2})
-	if _, err := r.c.applyWorkerOp(anyDevice, w.ID, workerOpEnvelope{OpID: "op_x", Kind: "addRequester", Args: raw}); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("a bad address: %v", err)
-	}
-	if res := r.workerOp(w.ID, "op_saved", "routingSaved", routingSavedArgs{RequestersRevision: 2}); !res.OK {
-		t.Fatalf("routingSaved: %+v", res)
-	}
-	if s := r.settings(w.ID); s.RoutingUnsent || s.AutoRun || s.requester("lee@client.example") == nil {
+	if s := r.settings(w.ID); !s.Paused || !s.PauseUnsent {
 		t.Fatalf("%+v", s)
 	}
-
 	bare, _ := r.c.CreateWorker("acct_1", nil)
-	if res := r.workerOp(bare.ID, "op_1", "setAutoRun", switchArgs{On: true}); res.Code != CodeNoMailbox {
+	if res := r.workerOp(bare.ID, "op_1", "setPaused", switchArgs{On: true}); res.Code != CodeNoMailbox {
 		t.Fatalf("no mailbox: %+v", res)
 	}
 }
 
-// Removing a requester names the list's revision, moves it on and owes the
-// edge the shorter list. Their next mail is a stranger's, held unread.
-func TestRemoveRequester(t *testing.T) {
+// An owner whose verified email changes is, from then, that address: the
+// edge is sent it in place of the old one, and the old address's mail is
+// dropped unread.
+func TestAnOwnersOldAddressIsDroppedAndOffTheEdge(t *testing.T) {
 	r := genRig(t, MailConfig{})
 	w, mb := r.worker()
 	r.pass()
-	rev := r.settings(w.ID).RequestersRev
-	if r.settings(w.ID).requester("dana@example.com") == nil {
-		t.Fatal("the rig's worker has no dana")
+	if e := r.edge.coord.Mailbox(mb.MailboxID); !slices.Equal(e.Owners, []string{"dana@example.com"}) {
+		t.Fatalf("the edge holds %v", e.Owners)
 	}
-	if res := r.workerOp(w.ID, "op_stale", "removeRequester", requesterArgs{Address: "dana@example.com", BaseRevision: rev + 1}); res.OK || res.Code != CodeWorkerChanged {
-		t.Fatalf("a stale base: %+v", res)
-	}
-	if res := r.workerOp(w.ID, "op_rm", "removeRequester", requesterArgs{Address: " Dana@Example.com ", BaseRevision: rev}); !res.OK || res.Revision != rev+1 {
-		t.Fatalf("removeRequester: %+v", res)
-	}
-	s := r.settings(w.ID)
-	if s.requester("dana@example.com") != nil || s.RequestersRev != rev+1 || !s.RoutingUnsent {
-		t.Fatalf("%+v", s)
-	}
-	if res := r.workerOp(w.ID, "op_again", "removeRequester", requesterArgs{Address: "dana@example.com", BaseRevision: rev + 1}); res.OK || res.Code != CodeNotRequester {
-		t.Fatalf("removing them again: %+v", res)
-	}
+	r.c.noteVerifiedEmail(w.Account, "dana@new.example")
 	id := r.edge.deliver(mb, email{from: "dana@example.com", to: testWorkerAddr, subject: "Q4"})
 	r.pass()
-	if a := r.ledger(w.ID).Acted[id]; a.Outcome == outcomeJob {
-		t.Fatalf("a removed requester's mail ran: %+v", a)
+	if a := r.ledger(w.ID).Acted[id]; a.Outcome != outcomeDropped || a.Thread != "" {
+		t.Fatalf("an old address's mail: %+v", a)
 	}
-	if e := r.edge.coord.Mailbox(mb.MailboxID); len(e.Owners) != 0 || r.settings(w.ID).RoutingUnsent {
+	if ths := r.threads(w.ID); len(ths) != 0 {
+		t.Fatalf("dropped mail made threads: %+v", ths)
+	}
+	if e := r.edge.coord.Mailbox(mb.MailboxID); !slices.Equal(e.Owners, []string{"dana@new.example"}) {
 		t.Fatalf("the edge holds %v", e.Owners)
+	}
+	if s := r.settings(w.ID); !slices.Equal(s.EdgeOwners, []string{"dana@new.example"}) {
+		t.Fatalf("settings: %+v", s)
 	}
 }
 
-// Every mail operation is role-checked against the worker's team log: the
-// requester list and automatic runs are an admin's; running held mail is any reviewer's who reaches the worker.
+// The pause is an admin's; the operations that named requesters are gone.
 func TestMailOpsCheckTheRole(t *testing.T) {
 	f := newTeamFixture(t)
-	if err := f.c.SetMailbox(f.w1.ID, newMailbox(t, testWorkerAddr), nil); err != nil {
+	if err := f.c.SetMailbox(f.w1.ID, newMailbox(t, testWorkerAddr)); err != nil {
 		t.Fatal(err)
 	}
 	reviewer, admin := f.api(t, f.reviewer, "maria"), f.api(t, f.admin, "dev")
@@ -109,121 +72,35 @@ func TestMailOpsCheckTheRole(t *testing.T) {
 		raw, _ := json.Marshal(args)
 		return `{"opId":"` + id + `","kind":"` + kind + `","args":` + string(raw) + `}`
 	}
-	for _, tc := range []struct {
-		kind string
-		args any
-	}{
-		{"setAutoRun", switchArgs{On: true}},
-		{"addRequester", requesterArgs{Address: "lee@client.example"}},
-		{"removeRequester", requesterArgs{Address: "kim@client.example"}},
-		{"routingSaved", routingSavedArgs{}},
-	} {
-		if code, out := do(t, reviewer, "POST", base+"/ops", op("op_r_"+tc.kind, tc.kind, tc.args)); code != 403 {
-			t.Errorf("reviewer %s: %d %v", tc.kind, code, out)
-		}
-		if code, out := do(t, admin, "POST", base+"/ops", op("op_a_"+tc.kind, tc.kind, tc.args)); code != 200 {
-			t.Errorf("admin %s: %d %v", tc.kind, code, out)
-		}
+	if code, out := do(t, reviewer, "POST", base+"/ops", op("op_r", "setPaused", switchArgs{On: true})); code != 403 {
+		t.Errorf("reviewer setPaused: %d %v", code, out)
 	}
-	v, err := f.c.mailView(anyDevice, f.w1.ID)
-	if err != nil {
-		t.Fatal(err)
+	if code, out := do(t, admin, "POST", base+"/ops", op("op_a", "setPaused", switchArgs{On: true})); code != 200 {
+		t.Errorf("admin setPaused: %d %v", code, out)
 	}
-	if s := v.MailSettings; !s.AutoRun || s.requester("lee@client.example") == nil {
-		t.Fatalf("the admin's operations didn't apply: %+v", v.MailSettings)
+	for _, kind := range []string{"setAutoRun", "addRequester", "removeRequester", "routingSaved"} {
+		if code, out := do(t, admin, "POST", base+"/ops", op("op_"+kind, kind, map[string]any{})); code == 200 {
+			t.Errorf("admin %s: %d %v", kind, code, out)
+		}
 	}
 	if code, out := do(t, reviewer, "GET", base+"/mail", ""); code != 200 || out["address"] != testWorkerAddr {
 		t.Errorf("the reviewer reads the mail settings: %d %v", code, out)
 	}
-
-	// Held mail: the reviewer may run it, not add its sender.
-	f.c.cfg.JobConfig = json.RawMessage(`{"model":"m"}`)
-	var th *threadRecord
-	entry := &mailEntry{EdgeID: "e_9", Sender: "eve@else.example", Verdict: "unknown", Held: heldWaiting, Folder: "01 2026-11-19 eve@else.example"}
-	if err := f.c.change(f.w1.ID, anyDevice, func(tr *Tree) (err error) {
-		if th, err = newMailThread(tr, f.w1.ID, "hello", time.Now()); err != nil {
-			return err
-		}
-		if _, err := threadHandle(tr, th); err != nil {
-			return err
-		}
-		if _, err := th.push(1, time.Now(), threadEntry{Kind: entryMail, Mail: entry}); err != nil {
-			return err
-		}
-		th.finish(1, time.Now())
-		return saveThread(tr, th)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	tops := base + "/threads/" + th.ID + "/ops"
-	threadOp := func(id, kind string, args any) string {
-		raw, _ := json.Marshal(args)
-		return `{"opId":"` + id + `","threadId":"` + th.ID + `","baseRevision":1,"kind":"` + kind + `","args":` + string(raw) + `}`
-	}
-	mailID := th.Entries[0].ID
-	if code, out := do(t, reviewer, "POST", tops, threadOp("op_add", "addRequester", mailRequesterArgs{MailID: mailID, Address: "eve@else.example"})); code != 403 {
-		t.Errorf("reviewer addRequester from held mail: %d %v", code, out)
-	}
-	if code, out := do(t, reviewer, "POST", tops, threadOp("op_run", "runHeldMail", heldMailArgs{MailID: mailID})); code != 200 || out["ok"] != true {
-		t.Errorf("reviewer runHeldMail: %d %v", code, out)
-	}
 }
 
-// A requester typed in is saved with their address's domain and automatic
-// runs: nothing is emailed to them, and their own signed mail runs.
-func TestATypedInRequestersSignedMailRuns(t *testing.T) {
-	r := newMailRig(t, MailConfig{})
-	w, mb := r.worker()
-	if res := r.workerOp(w.ID, "op_add", "addRequester", requesterArgs{Address: "Lee@Client.example", BaseRevision: r.settings(w.ID).RequestersRev}); !res.OK {
-		t.Fatalf("addRequester: %+v", res)
-	}
-	q := r.settings(w.ID).requester("lee@client.example")
-	if q == nil || !q.AutoRun || q.DKIMDomain != "client.example" || q.PairedBy != "added" {
-		t.Fatalf("the typed-in requester: %+v", q)
-	}
-	id := r.edge.deliver(mb, email{from: "lee@client.example", to: testWorkerAddr, subject: "Q3"})
-	r.pass()
-	waitJob(t, r.c, mailJobID(id))
-	if l := r.ledger(w.ID); l.Acted[id].Outcome != outcomeJob {
-		t.Fatalf("ledger: %+v", l.Acted[id])
-	}
-}
-
-// Mail another domain signs is held; confirming it records that domain as
-// the requester's signer, the edge is told, and the next such email runs.
-func TestConfirmingHeldMailRecordsItsSigner(t *testing.T) {
-	const gapps = "client-example.20230601.gappssmtp.com"
+// An owner's mail signed by another domain than their address's is dropped:
+// no signer is recorded for anyone.
+func TestAnOwnersMailSignedElsewhereIsDropped(t *testing.T) {
+	const gapps = "example-com.20230601.gappssmtp.com"
 	r := genRig(t, MailConfig{})
 	w, mb := r.worker()
-	r.workerOp(w.ID, "op_add", "addRequester", requesterArgs{Address: "lee@client.example", BaseRevision: r.settings(w.ID).RequestersRev})
-	first := r.edge.deliver(mb, email{from: "lee@client.example", to: testWorkerAddr, subject: "Q3", signer: gapps})
+	id := r.edge.deliver(mb, email{from: "dana@example.com", to: testWorkerAddr, subject: "Q3", signer: gapps})
 	r.pass()
-	th := onlyThread(t, r.threads(w.ID))
-	m := mailEntries(th)
-	if th.Status != StatusHeld || len(m) != 1 || m[0].Held != heldWaiting || m[0].Reason != "signed by "+gapps+", not client.example" || m[0].Signer != gapps {
-		t.Fatalf("held: %s %+v", th.Status, m)
+	if a := r.ledger(w.ID).Acted[id]; a.Outcome != outcomeDropped || a.Reason != "signed by "+gapps+", not example.com" {
+		t.Fatalf("ledger: %+v", a)
 	}
-	if res := r.threadOp(w.ID, th.ID, "op_me", "addRequester", mailRequesterArgs{MailID: th.Entries[0].ID, Address: "lee@client.example"}); !res.OK {
-		t.Fatalf("this is me: %+v", res)
-	}
-	s := r.settings(w.ID)
-	if q := s.requester("lee@client.example"); q == nil || !q.AutoRun || q.DKIMDomain != gapps || !s.RoutingUnsent {
-		t.Fatalf("the requester after confirming: %+v", s)
-	}
-	th, _ = r.c.thread(anyDevice, w.ID, th.ID)
-	if res := r.threadOp(w.ID, th.ID, "op_me2", "addRequester", mailRequesterArgs{MailID: th.Entries[0].ID, Address: "lee@client.example"}); res.Code != CodeAlreadyRequester {
-		t.Fatalf("twice: %+v", res)
-	}
-
-	r.pass()
-	if e := r.edge.coord.Mailbox(mb.MailboxID); e.Signers["lee@client.example"] != gapps {
+	if e := r.edge.coord.Mailbox(mb.MailboxID); len(e.Signers) != 0 {
 		t.Fatalf("the edge's signers: %v", e.Signers)
-	}
-	second := r.edge.deliver(mb, email{from: "lee@client.example", to: testWorkerAddr, subject: "Q4", signer: gapps})
-	r.pass()
-	waitJob(t, r.c, mailJobID(second))
-	if l := r.ledger(w.ID); l.Acted[first].Outcome != outcomeHeld || l.Acted[second].Outcome != outcomeJob {
-		t.Fatalf("ledger: %+v", l.Acted)
 	}
 }
 
@@ -316,7 +193,7 @@ func TestATeamWorkerRenewsUnderItsCreatorsLicense(t *testing.T) {
 	}
 	mb := newMailbox(t, testWorkerAddr)
 	r.edge.register(mb)
-	if err := r.c.SetMailbox(w.ID, mb, nil); err != nil {
+	if err := r.c.SetMailbox(w.ID, mb); err != nil {
 		t.Fatal(err)
 	}
 	// Another list keeps the license.
@@ -346,21 +223,22 @@ func TestTheMailboxThroughTheDevAPI(t *testing.T) {
 	srv := httptest.NewServer(r.c.Handler())
 	defer srv.Close()
 	mb := newMailbox(t, "AP@fountbox.com")
-	body, _ := json.Marshal(putMailboxBody{Mailbox: mb, Requesters: []Requester{{Address: "dana@example.com"}}})
-	code, out := do(t, srv, "PUT", "/v0/workers/"+w.ID+"/mail", string(body))
-	if code != 200 || out["address"] != "ap@fountbox.com" || out["signingKey"] != nil || out["requestersRevision"] != float64(1) {
+	mbJSON, _ := json.Marshal(mb)
+	body := `{"mailbox":` + string(mbJSON) + `,"requesters":[{"address":"dana@example.com"}]}`
+	code, out := do(t, srv, "PUT", "/v0/workers/"+w.ID+"/mail", body)
+	if code != 200 || out["address"] != "ap@fountbox.com" || out["signingKey"] != nil || out["owners"] == nil {
 		t.Fatalf("PUT: %d %v", code, out)
 	}
 	if got, _ := r.c.Worker(w.ID); got.Mailbox != mb.MailboxID {
 		t.Fatalf("the volume's mailbox: %+v", got)
 	}
-	if code, out := do(t, srv, "GET", "/v0/workers/"+w.ID+"/mail", ""); code != 200 || out["autoRun"] != false {
+	if code, out := do(t, srv, "GET", "/v0/workers/"+w.ID+"/mail", ""); code != 200 || out["paused"] != false {
 		t.Fatalf("GET: %d %v", code, out)
 	}
 	bad := mb
 	bad.SigningKey = []byte{1}
-	body, _ = json.Marshal(putMailboxBody{Mailbox: bad})
-	if code, _ := do(t, srv, "PUT", "/v0/workers/"+w.ID+"/mail", string(body)); code != 400 {
+	raw, _ := json.Marshal(putMailboxBody{Mailbox: bad})
+	if code, _ := do(t, srv, "PUT", "/v0/workers/"+w.ID+"/mail", string(raw)); code != 400 {
 		t.Fatalf("bad keys: %d", code)
 	}
 	other, _ := r.c.CreateWorker("acct_1", nil)

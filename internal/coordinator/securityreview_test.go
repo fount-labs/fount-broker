@@ -133,7 +133,7 @@ func TestTheDEKAloneDoesntOpenTheAddressKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	mb := Mailbox{Address: "ap@fountbox.com", MailboxID: hex.EncodeToString(seq(0x81)), SigningKey: seq(0x01), DecryptionKey: seq(0x21)}
-	if err := c.SetMailbox(w.ID, mb, nil); err != nil {
+	if err := c.SetMailbox(w.ID, mb); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := c.Backup(context.Background()); err != nil {

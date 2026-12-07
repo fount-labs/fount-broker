@@ -31,9 +31,12 @@ type actedMail struct {
 	Sequence   uint64    `json:"sequence"`
 	Sender     string    `json:"sender,omitempty"`
 	Verdict    string    `json:"verdict"`
-	// Outcome is "job" (it started a turn), "held" (it waits on Thread),
-	// "context" (it joined Thread, nothing to run) or "ignored". Old ledgers
-	// may say "paired" (it answered a pairing, since removed).
+	// Outcome is "job" (it started a turn), "context" (it joined Thread,
+	// nothing to run), "not_run" (an owner's request that couldn't run, and
+	// they were told), "dropped" (not an owner's signed mail, or the worker
+	// is paused: nothing of it is kept) or "ignored". Old ledgers may say
+	// "held" (it waited on Thread for a person, since removed) or "paired"
+	// (it answered a pairing, since removed).
 	Outcome string `json:"outcome"`
 	Reason  string `json:"reason,omitempty"`
 	Thread  string `json:"thread,omitempty"`
@@ -44,6 +47,8 @@ const (
 	outcomeJob     = "job"
 	outcomeHeld    = "held"
 	outcomeContext = "context"
+	outcomeNotRun  = "not_run"
+	outcomeDropped = "dropped"
 	outcomeIgnored = "ignored"
 )
 

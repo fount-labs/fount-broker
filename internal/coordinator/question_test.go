@@ -247,11 +247,12 @@ func TestAQuestionIsForwardedToARequesterOnTheThread(t *testing.T) {
 	th, q := askedThread(t, c, w)
 	forward := map[string]any{"questionId": q.ID, "questionRev": q.Rev, "to": "Lee@Client.example"}
 
-	// Lee isn't on the thread, nor a requester.
+	// Lee isn't on the thread, nor an owner.
 	if res := threadOp(t, c, w, th.ID, "op_f1", th.Revision, "forwardQuestion", forward); res.Code != CodeRecipientNotAllowed {
 		t.Fatalf("forward to a stranger: %+v", res)
 	}
-	if err := c.SetMailbox(w.ID, newMailbox(t, testWorkerAddr), []Requester{{Address: "lee@client.example"}}); err != nil {
+	c.noteVerifiedEmail(w.Account, "lee@client.example")
+	if err := c.SetMailbox(w.ID, newMailbox(t, testWorkerAddr)); err != nil {
 		t.Fatal(err)
 	}
 	// Lee is on the thread, the worker is on full, and the question was

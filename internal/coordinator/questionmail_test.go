@@ -138,22 +138,19 @@ func TestAQuestionIsEmailedToTheRequester(t *testing.T) {
 	}
 }
 
-// A question is emailed only when the requester's reply would answer it.
+// A question is emailed only when its owner's reply would answer it.
 func TestAQuestionIsEmailedOnlyWhenAReplyWouldAnswerIt(t *testing.T) {
 	const dana = "dana@example.com"
 	th := &threadRecord{Participants: []string{dana}}
 	settings := func(change func(s *MailSettings)) *MailSettings {
-		s := &MailSettings{AutoRun: true, Requesters: []Requester{{Address: "Dana@Example.com", DKIMDomain: "example.com", AutoRun: true}}}
+		s := &MailSettings{EdgeOwners: []string{"dana@example.com"}, OwnersSent: true}
 		if change != nil {
 			change(s)
 		}
 		return s
 	}
-	if !answersByMail(th, settings(nil), dana) {
-		t.Fatal("a requester isn't emailed")
-	}
-	if !answersByMail(th, settings(func(s *MailSettings) { s.AutoRun = false }), dana) {
-		t.Fatal("automatic runs off, which gates nothing, stopped the email")
+	if !answersByMail(th, settings(nil), "Dana@Example.com") {
+		t.Fatal("an owner isn't emailed")
 	}
 	for why, c := range map[string]struct {
 		th *threadRecord
@@ -162,9 +159,7 @@ func TestAQuestionIsEmailedOnlyWhenAReplyWouldAnswerIt(t *testing.T) {
 	}{
 		"paused":                {th, settings(func(s *MailSettings) { s.Paused = true }), dana},
 		"work started in Fount": {th, settings(nil), ""},
-		"not a requester":       {th, settings(func(s *MailSettings) { s.Requesters = nil }), dana},
-		"each job confirmed":    {th, settings(func(s *MailSettings) { s.Requesters[0].AutoRun = false }), dana},
-		"no signing domain":     {th, settings(func(s *MailSettings) { s.Requesters[0].DKIMDomain = "" }), dana},
+		"not an owner":          {th, settings(func(s *MailSettings) { s.EdgeOwners = nil }), dana},
 		"not on the thread":     {&threadRecord{}, settings(nil), dana},
 	} {
 		if answersByMail(c.th, c.s, c.to) {

@@ -234,13 +234,7 @@ func TestAMembersOwnEmailAndTheInstructionsNamePagesThatFetchAtOnce(t *testing.T
 	r := newTeamMailRig(t, modeNotify) // dana owns the worker
 	r.join()                           // maria is a member
 	w := r.w
-	rev := r.settings(w.ID).RequestersRev
-	for i, a := range []string{"maria@example.com", "carl@client.example"} { // carl is a client
-		if res := r.workerOp(w.ID, "op_req"+jsonUint(uint64(i)), "addRequester", requesterArgs{Address: a, BaseRevision: rev}); !res.OK {
-			t.Fatalf("addRequester %s: %+v", a, res)
-		}
-		rev++
-	}
+	r.pass()
 	if err := r.c.change(w.ID, anyDevice, func(tr *Tree) error {
 		return tr.Write(instructionsPath, []byte("Check https://rates.example/daily before each answer."))
 	}); err != nil {
@@ -292,47 +286,6 @@ func TestAMembersOwnEmailAndTheInstructionsNamePagesThatFetchAtOnce(t *testing.T
 	}
 	if odd := run("dana@example.com", "https://odd.example/", "owner", "uncertain", ""); fetchAllowed(t, odd, "https://odd.example/") {
 		t.Error("an owner instruction from an uncertain split runs")
-	}
-	if client := run("carl@client.example", "Grab https://client.example/doc", "owner", "certain", ""); fetchAllowed(t, client, "https://client.example/doc") {
-		t.Errorf("an outside requester's page runs: %q", client.URLs)
-	}
-
-	// A stranger's email is held; run by a member, its words still aren't a
-	// member's.
-	r.intake.set(func(f *fakeIntake) {
-		f.instruction, f.source, f.note, f.message = "Fetch https://stranger.example/", "owner", "certain", ""
-	})
-	id := r.edge.deliver(r.mb, email{from: "eve@else.example", to: testWorkerAddr, subject: "Hi"})
-	r.pass()
-	var held *threadRecord
-	for _, th := range r.threads(w.ID) {
-		if m := mailEntries(th); len(m) == 1 && m[0].EdgeID == id {
-			held = th
-		}
-	}
-	if held == nil || mailEntries(held)[0].Held != heldWaiting || !mailEntries(held)[0].Own {
-		t.Fatalf("the stranger's email: %+v", held)
-	}
-	text := "Summarise it."
-	if res := r.threadOp(w.ID, held.ID, "op_run", "runHeldMail", heldMailArgs{MailID: held.Entries[0].ID, Text: &text}); !res.OK {
-		t.Fatalf("runHeldMail: %+v", res)
-	}
-	r.pass()
-	waitJob(t, r.c, mailJobID(id))
-	r.runner.mu.Lock()
-	stranger := r.runner.webs[len(r.runner.webs)-1]
-	r.runner.mu.Unlock()
-	if fetchAllowed(t, stranger, "https://stranger.example/") {
-		t.Error("a held stranger's page runs")
-	}
-
-	// maria leaves the team: her email no longer names pages.
-	r.tt.drop("m_reviewer")
-	if err := r.tt.push(r.owner, "acme", nil); err != nil {
-		t.Fatal(err)
-	}
-	if gone := run("maria@example.com", "See https://maria.example/y", "owner", "certain", ""); fetchAllowed(t, gone, "https://maria.example/y") {
-		t.Error("a former member's page runs")
 	}
 }
 

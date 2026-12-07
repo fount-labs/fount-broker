@@ -226,12 +226,9 @@ func (a approveArgs) applyDraft(c *Coordinator, t *Tree, th *threadRecord, devic
 	if err != nil {
 		return nil, effects{}, err
 	}
-	s, err := loadMailSettings(t)
-	if err != nil {
-		return nil, effects{}, err
-	}
+	owners := c.ownersOf(th.WorkerID, mb.Address)
 	for _, to := range d.To {
-		if s.requester(to) == nil {
+		if !isOwner(owners, to) {
 			return nil, effects{}, refusal{code: CodeRecipientNotAllowed, detail: map[string]string{"address": to}}
 		}
 	}
@@ -444,11 +441,7 @@ func (a draftReplyArgs) applyDraft(c *Coordinator, t *Tree, th *threadRecord, de
 	if err != nil {
 		return nil, effects{}, err
 	}
-	s, err := loadMailSettings(t)
-	if err != nil {
-		return nil, effects{}, err
-	}
-	to := th.replyRecipients(s)
+	to := th.replyRecipients(c.ownersOf(th.WorkerID, mb.Address))
 	if len(to) == 0 {
 		return nil, effects{}, refusal{code: CodeNoRequesters}
 	}
@@ -551,23 +544,10 @@ func (c *Coordinator) applyReplyMode(device, workerID string, env workerOpEnvelo
 			result.Detail = err.(refusal).detail
 			return nil
 		}
-		owner := ""
-		if a.Owner != "" {
-			s, err := loadMailSettings(t)
-			if err != nil {
-				return err
-			}
-			if owner, err = mailAddress(a.Owner); err != nil {
-				return err
-			}
-			if s.requester(owner) == nil {
-				result = refused(rs.Revision, CodeRecipientNotAllowed)
-				result.Detail = map[string]string{"address": owner}
-				return nil
-			}
-		}
+		// Owner is from before owners were worked out (owners.go), and
+		// ignored: only the firm name is kept.
 		rs.Revision++
-		rs.Owner, rs.Firm = owner, a.Firm
+		rs.Owner, rs.Firm = "", a.Firm
 		result = OpResult{OK: true, Revision: rs.Revision}
 		ops[env.OpID] = loggedOp{ArgsHash: hash, Revision: rs.Revision, Result: result, At: time.Now().UTC()}
 		if err := writeJSON(t, replySettingsPath, rs); err != nil {

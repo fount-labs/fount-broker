@@ -75,19 +75,14 @@ var opRoles = map[string]Role{
 	"answerQuestion":  RoleReviewer,
 	"dismissQuestion": RoleReviewer,
 	"forwardQuestion": RoleReviewer,
-	"runHeldMail":     RoleReviewer,
 	"markRead":        RoleReviewer,
 	"claimDraft":      RoleReviewer,
 	"releaseClaim":    RoleReviewer,
 
 	// What leaves by email and to whom: the worker's settings.
-	"addRequester":    RoleAdmin,
-	"removeRequester": RoleAdmin,
-	"setReplyMode":    RoleAdmin,
-	"setWebAccess":    RoleAdmin,
-	"setAutoRun":      RoleAdmin,
-	"setPaused":       RoleAdmin,
-	"routingSaved":    RoleAdmin,
+	"setReplyMode": RoleAdmin,
+	"setWebAccess": RoleAdmin,
+	"setPaused":    RoleAdmin,
 
 	"PUT /workers/{id}/threads/{tid}/drafts/{draft}/files/{path...}": RoleReviewer,
 }

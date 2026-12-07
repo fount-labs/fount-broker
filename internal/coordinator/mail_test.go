@@ -46,14 +46,14 @@ func TestOpenMailDecidesFromTheEdgesCheck(t *testing.T) {
 	if m.Check == nil || m.CheckError != "" || m.Sequence != 7 || m.Envelope.Sender != "dana@example.com" {
 		t.Fatalf("%+v", m)
 	}
-	w := decide.Worker{Address: workerAddr, Requesters: []decide.Requester{{Address: "dana@example.com", DKIMDomain: "example.com", AutoRun: true}}}
+	w := decide.Worker{Address: workerAddr, Owners: []decide.Owner{{Address: "dana@example.com", DKIMDomain: "example.com"}}}
 	r := m.Received()
 	if d := decide.Decide(w, r, "", decide.FirstSigners([]decide.Received{r})); d.Verdict != decide.Request {
 		t.Fatalf("%+v", d)
 	}
 	m, _ = OpenMail(obj, boot, false, keys)
 	r = m.Received()
-	if d := decide.Decide(w, r, "", decide.FirstSigners([]decide.Received{r})); d.Verdict != decide.NeedsConfirmation {
+	if d := decide.Decide(w, r, "", decide.FirstSigners([]decide.Received{r})); d.Verdict != decide.Dropped {
 		t.Fatalf("unattested: %+v", d)
 	}
 }
@@ -67,8 +67,8 @@ func TestOpenMailHoldsABadCheck(t *testing.T) {
 	if m.Check != nil || m.CheckError == "" {
 		t.Fatalf("%+v", m)
 	}
-	w := decide.Worker{Address: workerAddr, Requesters: []decide.Requester{{Address: "dana@example.com", DKIMDomain: "example.com", AutoRun: true}}}
-	if d := decide.Decide(w, m.Received(), "", nil); d.Verdict != decide.Held {
+	w := decide.Worker{Address: workerAddr, Owners: []decide.Owner{{Address: "dana@example.com", DKIMDomain: "example.com"}}}
+	if d := decide.Decide(w, m.Received(), "", nil); d.Verdict != decide.Dropped {
 		t.Fatalf("%+v", d)
 	}
 }

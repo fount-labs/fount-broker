@@ -404,6 +404,17 @@ func (c *Coordinator) syncMail(ctx context.Context, w Worker, now time.Time) err
 	if listing.Lapsed != nil && *listing.Lapsed || m.isLapsed(w.ID) {
 		paused = pauseLapsed
 	}
+	switch paused {
+	case pauseUnknown:
+		// Mail waits for a pass whose edge says whether the worker is
+		// paused: a pause from another device holds.
+		log.Printf("worker %s: the edge didn't say whether it is paused; its mail waits", w.ID)
+		listing.Messages = nil
+	case pauseLapsed:
+		// A lapsed account's mail waits, held at the edge, until it is
+		// renewed or the hold ends.
+		listing.Messages = nil
+	}
 	var fetched []*mail.Message
 	for _, l := range listing.Messages {
 		if acted[l.ID] {
@@ -744,7 +755,9 @@ func alignedDomain(c *mail.EdgeCheck) string {
 }
 
 // place decides msg and puts it where it goes: on the thread its reply token
-// names, on a new thread, or nowhere when ignored.
+// names, on a new thread, or nowhere when ignored or dropped. Only an owner's
+// signed mail is placed (decide); everything else is dropped unread, with the
+// reason logged, and nothing of it is kept.
 func (c *Coordinator) place(t *Tree, workerID string, mb *Mailbox, s *MailSettings, l *mailLedger, msg *mail.Message, in intook, paused pause, now time.Time) (actedMail, error) {
 	check := checkOf(msg)
 	sender := ""
@@ -757,23 +770,34 @@ func (c *Coordinator) place(t *Tree, workerID string, mb *Mailbox, s *MailSettin
 			l.Signers[hash] = id
 		}
 	}
+	owners := c.ownersOf(workerID, mb.Address)
 	worker := decide.Worker{Address: mb.Address}
-	for _, q := range s.Requesters {
-		worker.Requesters = append(worker.Requesters, decide.Requester{Address: q.Address, DKIMDomain: q.DKIMDomain, AutoRun: q.AutoRun})
+	for _, o := range owners {
+		worker.Owners = append(worker.Owners, decide.Owner{Address: o})
 	}
-	// First without intake: what it would ignore is ignored unread. Then,
-	// once intake has run, with whether it found the email automatic, which
-	// the coordinator, reading no email, can't tell.
+	// First without intake: what it would ignore or drop is never read.
+	// Then, once intake has run, with whether it found the email automatic,
+	// which the coordinator, reading no email, can't tell.
 	d := decide.Decide(worker, r, "", l.Signers)
-	if d.Verdict != decide.Ignored {
+	if d.Verdict != decide.Ignored && d.Verdict != decide.Dropped {
 		if !in.ran {
 			return actedMail{}, errNeedsIntake
 		}
 		d = decide.Decide(worker, r, in.r.Spec.Automatic, l.Signers)
 	}
 	act := actedMail{Sender: sender, Verdict: string(d.Verdict), Reason: d.Reason}
-	if d.Verdict == decide.Ignored {
+	switch d.Verdict {
+	case decide.Ignored:
 		act.Outcome = outcomeIgnored
+		return act, nil
+	case decide.Dropped:
+		act.Outcome = outcomeDropped
+		log.Printf("worker %s: mail %s dropped: %s", workerID, msg.ID, d.Reason)
+		return act, nil
+	}
+	if why := c.whyDropped(s, paused); why != "" {
+		act.Outcome, act.Reason = outcomeDropped, why
+		log.Printf("worker %s: mail %s dropped: %s", workerID, msg.ID, why)
 		return act, nil
 	}
 
@@ -789,14 +813,10 @@ func (c *Coordinator) place(t *Tree, workerID string, mb *Mailbox, s *MailSettin
 			if err != nil && !errors.Is(err, ErrNoThread) {
 				return act, err
 			}
-			if th != nil {
-				// replies.rs reply_verdict.
-				switch {
-				case d.Verdict == decide.Request && th.hasParticipant(sender):
-					verdict = verdictThreadReply
-				case d.Verdict == decide.Request:
-					verdict, reason = string(decide.NeedsConfirmation), sender+" isn't on this thread"
-				}
+			if th != nil && d.Verdict == decide.Request {
+				// An owner's reply on the thread, whether or not they
+				// were on it: they are now.
+				verdict = verdictThreadReply
 			}
 		}
 	}
@@ -817,27 +837,18 @@ func (c *Coordinator) place(t *Tree, workerID string, mb *Mailbox, s *MailSettin
 	if _, err := c.follow(t, th); err != nil {
 		return act, err
 	}
-	if s.requester(sender) != nil && !th.hasParticipant(sender) && (verdict == string(decide.Request) || verdict == verdictThreadReply) {
-		th.Participants = append(th.Participants, sender)
+	// The sender joins the thread, and so does every other owner the email
+	// was to or copied to, so the reply goes to each of them (C3).
+	for _, a := range append([]string{sender}, copiedOwners(check, owners)...) {
+		if a != "" && isOwner(owners, a) && !th.hasParticipant(a) {
+			th.Participants = append(th.Participants, a)
+		}
 	}
-	// The email's folder is numbered before anything it causes, such as a
-	// reply an approval by email sends.
+	// The email's folder is numbered before anything it causes.
 	name, _ := senderOf(msg)
 	folder := th.takeMessageFolder(time.UnixMilli(msg.ReceivedAt), name, sender)
 	if in.replyFolder != "" && in.replyFolder != th.rootThreadDir()+folder {
 		return act, intakeStopped{errFolderMoved}
-	}
-
-	// What a reply on th is besides a turn of its own, decided here and
-	// below at "answer by email": first a reply to an old approval email (sendapproval.go),
-	// which starts no turn; then, for a reply that would start one, an answer
-	// to th's waiting question.
-	approval, err := c.oldApprovalReply(th, mb, check, now)
-	if err != nil {
-		return act, err
-	}
-	if approval {
-		verdict, reason = verdictApproval, ""
 	}
 
 	entry := &mailEntry{
@@ -851,29 +862,28 @@ func (c *Coordinator) place(t *Tree, workerID string, mb *Mailbox, s *MailSettin
 		entry.SenderName, entry.MessageID, entry.InReplyTo, entry.References, entry.Subject = check.From.Name, angled(h.MessageID), h.InReplyTo, h.References, h.Subject
 	}
 	var spec *JobSpec
-	switch verdict {
-	case string(decide.Request), verdictThreadReply:
-		why := c.whyNotRun(s, paused)
-		if why == "" && in.unread != nil {
-			why = "Fount couldn't read this email"
-		}
-		if why == "" && in.r.Spec.Automatic != "" {
-			why = "it looks automatic"
-		}
-		if why == "" {
+	notRun := ""
+	if verdict == string(decide.Request) || verdict == verdictThreadReply {
+		switch {
+		case paused == pauseRestored:
+			notRun = noticeRestored
+		case in.unread != nil:
+			notRun = noticeUnread
+		case in.r.Spec.Automatic != "":
+			// decide ignores what intake finds automatic; this is never
+			// reached, but nothing would run.
+			notRun = noticeUnread
+		default:
 			js, err := in.r.Spec.JobSpec(th, folder, c.cfg.JobConfig)
 			if err != nil {
-				why = "Fount couldn't read this email"
+				notRun = noticeUnread
 			} else {
 				spec = &js
 			}
 		}
-		if why != "" {
-			entry.Held, entry.Reason = heldWaiting, why
+		if notRun != "" {
+			entry.Reason = notRunReason[notRun]
 		}
-	case string(decide.Context), verdictApproval:
-	default:
-		entry.Held = heldWaiting
 	}
 	rev := th.Revision + 1
 	if spec != nil && verdict == verdictThreadReply {
@@ -889,7 +899,7 @@ func (c *Coordinator) place(t *Tree, workerID string, mb *Mailbox, s *MailSettin
 			spec = answer
 		}
 	}
-	if err := writeMailFolder(t, mailFolderPath(th, folder, entry.Held == heldWaiting), msg, in); err != nil {
+	if err := writeMailFolder(t, mailFolderPath(th, folder), msg, in); err != nil {
 		return act, err
 	}
 	run := spec != nil
@@ -911,9 +921,9 @@ func (c *Coordinator) place(t *Tree, workerID string, mb *Mailbox, s *MailSettin
 		if err := owe(t, pendingMail{Kind: pendingJob, ThreadID: th.ID, EdgeID: msg.ID, JobID: entry.JobID, Spec: spec, Requester: sender}); err != nil {
 			return act, err
 		}
-	case entry.Held == heldWaiting:
-		act.Outcome = outcomeHeld
-		if err := c.problemNotice(t, workerID, th.ID, noticeHeld, msg.ID, now); err != nil {
+	case notRun != "":
+		act.Outcome = outcomeNotRun
+		if err := c.notRunNotice(t, th, mb, entry, notRun, now); err != nil {
 			return act, err
 		}
 	default:
@@ -922,16 +932,25 @@ func (c *Coordinator) place(t *Tree, workerID string, mb *Mailbox, s *MailSettin
 	return act, nil
 }
 
-// mailFolderPath is where an email's folder is in the worker's tree, ending
-// in "/". Mail that may run is in the worker root, threads/<thread
-// folder>/<folder>, where its turn reads it. Held mail is in the
-// coordinator's record instead, by thread ID, sealed with the rest of the
-// tree but given to no job, so a stranger's email can't steer another turn on
-// the worker; runHeldMail moves it into the root (moveHeldFolder).
-func mailFolderPath(th *threadRecord, folder string, held bool) string {
-	if held {
-		return heldMailDir + th.ID + "/" + folder + "/"
+// copiedOwners are the owners among an email's signed To and Cc.
+func copiedOwners(check *mail.EdgeCheck, owners []string) []string {
+	if check == nil {
+		return nil
 	}
+	var out []string
+	for _, a := range slices.Concat(check.Headers.To, check.Headers.Cc) {
+		a = strings.ToLower(strings.TrimSpace(a))
+		if isOwner(owners, a) && !slices.Contains(out, a) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// mailFolderPath is where an email's folder is in the worker's tree, ending
+// in "/": the worker root, threads/<thread folder>/<folder>, where its turn
+// reads it.
+func mailFolderPath(th *threadRecord, folder string) string {
 	return prefixRoot + th.rootThreadDir() + folder + "/"
 }
 
@@ -956,41 +975,14 @@ func writeMailFolder(t *Tree, dir string, msg *mail.Message, in intook) error {
 	return nil
 }
 
-// moveHeldFolder moves a held email's folder from the record into the worker
-// root, as running it makes it a turn's input.
-func moveHeldFolder(t *Tree, th *threadRecord, folder string) error {
-	from, to := mailFolderPath(th, folder, true), mailFolderPath(th, folder, false)
-	for _, p := range t.List(from) {
-		rel := strings.TrimPrefix(p, from)
-		if !t.Has(to + rel) {
-			data, err := t.Read(p)
-			if err != nil {
-				return err
-			}
-			if err := t.Write(to+rel, data); err != nil {
-				return err
-			}
-		}
-		t.Remove(p)
-	}
-	return nil
-}
-
-// whyNotRun is why a requester's request doesn't run by itself, or empty when
-// it does. A requester's signed mail always runs: credits are the only limit,
-// with no worker switch and no job caps (permissions.md decision 11).
-func (c *Coordinator) whyNotRun(s *MailSettings, paused pause) string {
-	switch {
-	case paused == pauseLapsed:
-		return "the account's payment lapsed"
-	case paused == pauseRestored:
-		return restoredReason
-	case paused == pausePaused || s.Paused:
+// whyDropped is why an owner's email is dropped without being run, or empty
+// when it may run. A paused worker does nothing with its mail (TODO edge:
+// refuse it at delivery, 550 "This agent is paused"); a lapsed account's
+// waits (syncMail). An owner's signed mail otherwise always runs: credits are
+// the only limit.
+func (c *Coordinator) whyDropped(s *MailSettings, paused pause) string {
+	if paused == pausePaused || s.Paused {
 		return "the email agent is paused"
-	case paused == pauseUnknown:
-		return "Fount couldn't tell whether the email agent is paused"
-	case len(c.cfg.JobConfig) == 0:
-		return "no model is set for this email agent's jobs"
 	}
 	return ""
 }

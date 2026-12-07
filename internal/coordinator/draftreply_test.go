@@ -161,9 +161,8 @@ func TestDraftReplyRefusals(t *testing.T) {
 		t.Fatal("the ended turn doesn't offer a reply")
 	}
 
-	if res := r.workerOp(r.w.ID, "op_remove", "removeRequester", requesterArgs{Address: "dana@example.com", BaseRevision: r.settings(r.w.ID).RequestersRev}); !res.OK {
-		t.Fatalf("removeRequester: %+v", res)
-	}
+	// dana's verified email changes, so the thread has no owner on it.
+	r.c.noteVerifiedEmail(r.w.Account, "dana@new.example")
 	th = readThread(t, r.c, r.w, th.ID)
 	if turnOf(t, th, job).CanDraftReply {
 		t.Fatal("a turn with nobody to reply to offers a reply")

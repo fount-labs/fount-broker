@@ -305,11 +305,11 @@ func (th *threadRecord) answered(e threadEntry) bool {
 }
 
 // replyRecipients is who a reply on th goes to: its participants who are
-// still requesters.
-func (th *threadRecord) replyRecipients(s *MailSettings) []string {
+// still owners.
+func (th *threadRecord) replyRecipients(owners []string) []string {
 	var to []string
 	for _, p := range th.Participants {
-		if s.requester(p) != nil {
+		if isOwner(owners, p) {
 			to = append(to, strings.ToLower(p))
 		}
 	}
@@ -318,7 +318,7 @@ func (th *threadRecord) replyRecipients(s *MailSettings) []string {
 
 // makeDraft makes the draft of a turn's answer, and its notice.
 func (c *Coordinator) makeDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *replySettings, s *MailSettings, turn threadEntry, rev uint64, now time.Time) (bool, error) {
-	to := th.replyRecipients(s)
+	to := th.replyRecipients(c.ownersOf(th.WorkerID, mb.Address))
 	if len(to) == 0 {
 		return false, nil
 	}
@@ -418,13 +418,6 @@ func holdReason(t *Tree, s *MailSettings, jobID string, to []string) string {
 		return heldUnscoped
 	case s.Paused:
 		return heldPaused
-	case s.RoutingUnsent:
-		return heldRecipient
-	}
-	for _, a := range to {
-		if req := s.requester(a); req == nil || !req.AutoRun {
-			return heldRecipient
-		}
 	}
 	return ""
 }
@@ -598,6 +591,10 @@ const (
 	noticeJobFailed = "job_failed"
 	noticeHeld      = "mail_held"
 	noticeBounced   = "send_failed"
+	// noticeUnread and noticeRestored tell an owner their email wasn't run
+	// (notRunNotice).
+	noticeUnread   = "mail_unread"
+	noticeRestored = "mail_restored"
 )
 
 var noticeText = map[string][2]string{
@@ -606,6 +603,29 @@ var noticeText = map[string][2]string{
 	noticeJobFailed: {"A job failed in %s", "A job failed in %s. Nothing was sent."},
 	noticeHeld:      {"An email is waiting in %s", "An email to %s is held until someone decides what to do with it."},
 	noticeBounced:   {"An email from %s wasn't delivered", "An email from %s didn't reach everyone it was for."},
+	noticeUnread:    {"Your email to %s wasn't worked on", "%s couldn't read your email, so nothing was done with it. Please send it again."},
+	noticeRestored:  {"Your email to %s wasn't worked on", "Fount was restored from a backup, and %s may have worked on your email before, so it wasn't run again. Send it again if nothing came of it."},
+}
+
+// notRunReason is what an owner's email that couldn't run says on its
+// thread, by the notice it got.
+var notRunReason = map[string]string{
+	noticeUnread:   "Fount couldn't read this email",
+	noticeRestored: restoredReason,
+}
+
+// notRunNotice tells the owner who sent e that it wasn't run, and why, once.
+func (c *Coordinator) notRunNotice(t *Tree, th *threadRecord, mb *Mailbox, e *mailEntry, kind string, now time.Time) error {
+	rs, err := loadReplySettings(t)
+	if err != nil {
+		return err
+	}
+	parts := []string{sendKindNotice, kind, e.EdgeID}
+	id := c.sendID(th.WorkerID, parts...)
+	if t.Has(sendPath(id)) {
+		return nil
+	}
+	return c.sendNoticeTo(t, th, mb, rs, id, parts, kind, e.Sender, now)
 }
 
 // problemNotice tells every reviewer about kind on a thread, once per ref.
@@ -630,11 +650,7 @@ func (c *Coordinator) problemNotice(t *Tree, workerID, threadID, kind, ref strin
 	if err != nil {
 		return err
 	}
-	s, err := loadMailSettings(t)
-	if err != nil {
-		return err
-	}
-	for _, to := range c.reviewers(workerID, rs, s) {
+	for _, to := range c.reviewers(workerID, mb) {
 		parts := []string{sendKindNotice, kind, ref}
 		if !strings.EqualFold(to, rs.Owner) {
 			parts = append(parts, to)
@@ -667,11 +683,7 @@ func (c *Coordinator) sendNoticeTo(t *Tree, th *threadRecord, mb *Mailbox, rs *r
 // Fount only (permissions.md §5, decided 2026-12-02), so there's no approval
 // email. The reviewers are reviewers().
 func (c *Coordinator) draftNotice(t *Tree, th *threadRecord, mb *Mailbox, rs *replySettings, draftID string, d *draftEntry, now time.Time) error {
-	s, err := loadMailSettings(t)
-	if err != nil {
-		return err
-	}
-	for _, to := range c.reviewers(th.WorkerID, rs, s) {
+	for _, to := range c.reviewers(th.WorkerID, mb) {
 		parts := []string{sendKindNotice, noticeDraft, draftID, fmt.Sprint(d.DraftRev)}
 		if to != rs.Owner {
 			parts = append(parts, to)

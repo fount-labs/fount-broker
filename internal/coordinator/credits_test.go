@@ -242,7 +242,7 @@ func TestAWaitingJobSurvivesARestart(t *testing.T) {
 	if j := waitJob(t, r.c, id); j.State != JobFinished {
 		t.Fatalf("job %+v", j)
 	}
-	th := r.waitStatus(r.w.ID, onlyThread(t, r.threads(r.w.ID)).ID, StatusReview)
+	th := r.waitStatus(r.w.ID, onlyThread(t, r.threads(r.w.ID)).ID, StatusIdle)
 	if hasEvent(th, "job_failed") {
 		t.Fatalf("thread %+v", th.Entries)
 	}

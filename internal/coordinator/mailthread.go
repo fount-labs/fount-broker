@@ -225,7 +225,7 @@ func mailIn(head entryHead, th *threadRecord, e threadEntry) mailInView {
 	v := mailInView{
 		entryHead: head, From: namedAddress{Name: m.SenderName, Address: m.Sender},
 		Held: m.Held == heldWaiting, HeldState: m.Held,
-		Files: mailFolderPath(th, m.Folder, m.Held == heldWaiting || m.Held == heldAdded),
+		Files: mailFolderPath(th, m.Folder),
 	}
 	switch {
 	case m.CheckError:

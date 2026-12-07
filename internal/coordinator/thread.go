@@ -671,17 +671,17 @@ func (th *threadRecord) header() ThreadHeader {
 
 // withReply reads the worker's reply settings into th, for its header, and
 // who a reply would go to, for its turns.
-func (th *threadRecord) withReply(t *Tree) error {
+func (c *Coordinator) withReply(t *Tree, th *threadRecord) error {
 	rs, err := loadReplySettings(t)
 	th.reply = rs
 	if err != nil {
 		return err
 	}
-	s, err := loadMailSettings(t)
+	owners, err := c.treeOwners(t, th.WorkerID)
 	if err != nil {
 		return err
 	}
-	th.recipients = th.replyRecipients(s)
+	th.recipients = th.replyRecipients(owners)
 	return nil
 }
 

@@ -1,9 +1,13 @@
 // Package decide says what a received email may do (fount docs
-// fount-mail-design.md §11, "Verdicts"), from the edge's sender check and the
-// worker's requesters. It is a port of Desktop's src-tauri/src/workers/verdict.rs
-// for the coordinator, which must decide without parsing the email: every input
-// here is the edge's signed check or state the coordinator already holds. Keep
-// the two in step: same rules, same order, same reasons.
+// fount-mail-design.md §11, "Verdicts"; email-only-agents.md C4), from the
+// edge's sender check and the worker's owners. The coordinator decides without
+// parsing the email: every input here is the edge's signed check or state the
+// coordinator already holds.
+//
+// Only an owner's signed mail does anything: it runs, or, when the worker was
+// only copied, it is context. The edge refuses everyone else's (550), so what
+// still arrives that isn't an owner's properly signed mail is dropped, with
+// the reason logged, and nothing is kept of it.
 package decide
 
 import (
@@ -24,11 +28,11 @@ const MaxDateAheadSecs = 60 * 60
 type Verdict string
 
 const (
-	Request           Verdict = "request"
-	Context           Verdict = "context"
-	NeedsConfirmation Verdict = "needs_confirmation"
-	Held              Verdict = "held"
-	Ignored           Verdict = "ignored"
+	Request Verdict = "request"
+	Context Verdict = "context"
+	// Dropped is mail that isn't an owner's, or whose proof doesn't hold.
+	Dropped Verdict = "dropped"
+	Ignored Verdict = "ignored"
 )
 
 type Decision struct {
@@ -40,19 +44,16 @@ type Decision struct {
 	SignatureHash string
 }
 
-// Requester is someone whose mail can start a job. DKIMDomain is the d= their
-// mail must be signed by: their address's domain when typed in, or the domain
-// that signed the held mail confirmed as theirs. Empty (old records) means the
-// From domain.
-type Requester struct {
+// Owner is someone whose mail starts the worker's work. DKIMDomain is the d=
+// their mail must be signed by; empty means their From domain.
+type Owner struct {
 	Address    string
 	DKIMDomain string
-	AutoRun    bool
 }
 
 type Worker struct {
-	Address    string
-	Requesters []Requester
+	Address string
+	Owners  []Owner
 }
 
 // Received is one message as the coordinator holds it.
@@ -65,7 +66,7 @@ type Received struct {
 	Quarantined    bool
 	EnvelopeSender string
 	// SenderCheck is the edge's check; SenderCheckError says it couldn't be
-	// had. Either way an unreadable check holds the message.
+	// had. Either way an unreadable check drops the message.
 	SenderCheck      json.RawMessage
 	SenderCheckError string
 }
@@ -130,8 +131,8 @@ func signatureFrom(c *check, domain string) int {
 	})
 }
 
-// signer is the signature confirming held mail would trust: the aligned one,
-// else the first usable one, or -1.
+// signer is the signature that counts for the record: the aligned one, else
+// the first usable one, or -1.
 func signer(c *check) int {
 	if i := signatureFrom(c, c.From.Domain); i >= 0 && c.From.Domain != "" {
 		return i
@@ -139,8 +140,8 @@ func signer(c *check) int {
 	return slices.IndexFunc(c.DKIM, signature.usable)
 }
 
-// SignerDomain is the lowercase d= that confirming this held message as its
-// sender's records as their DKIMDomain, or empty when no signature is usable.
+// SignerDomain is the lowercase d= of the signature that counts for the
+// record (signer), or empty when no signature is usable.
 func SignerDomain(raw json.RawMessage) string {
 	c, ok := parse(raw)
 	if !ok {
@@ -203,10 +204,10 @@ func withoutTag(address string) string {
 func Decide(w Worker, r Received, automatic string, firstSigners map[string]string) Decision {
 	c, ok := parse(r.SenderCheck)
 	if !ok || r.SenderCheckError != "" || r.Quarantined {
-		return Decision{Verdict: Held, Reason: "Fount couldn't check the sender"}
+		return Decision{Verdict: Dropped, Reason: "Fount couldn't check the sender"}
 	}
 	if r.Reused {
-		return Decision{Verdict: Held, Reason: "the edge reused this message's number"}
+		return Decision{Verdict: Dropped, Reason: "the edge reused this message's number"}
 	}
 	if strings.TrimSpace(r.EnvelopeSender) == "" {
 		return Decision{Verdict: Ignored, Reason: "a bounce (no envelope sender)"}
@@ -215,14 +216,13 @@ func Decide(w Worker, r Received, automatic string, firstSigners map[string]stri
 		return Decision{Verdict: Ignored, Reason: "sent automatically (" + automatic + ")"}
 	}
 	if c.From.Error != "" || c.From.Address == "" {
-		return Decision{Verdict: Held, Reason: "it has no single sender address"}
+		return Decision{Verdict: Dropped, Reason: "it has no single sender address"}
 	}
-	ri := slices.IndexFunc(w.Requesters, func(q Requester) bool { return strings.EqualFold(q.Address, c.From.Address) })
-	if ri < 0 {
-		return Decision{Verdict: Held, Reason: "not from an owner"}
+	oi := slices.IndexFunc(w.Owners, func(o Owner) bool { return strings.EqualFold(o.Address, c.From.Address) })
+	if oi < 0 {
+		return Decision{Verdict: Dropped, Reason: "not from an owner"}
 	}
-	requester := w.Requesters[ri]
-	want := requester.DKIMDomain
+	want := w.Owners[oi].DKIMDomain
 	if want == "" {
 		want = c.From.Domain
 	}
@@ -233,9 +233,9 @@ func Decide(w Worker, r Received, automatic string, firstSigners map[string]stri
 			if first, ok := firstSigners[hash]; ok && first != r.ID {
 				return Decision{Verdict: Ignored, Reason: "a replay of an email already received", SignatureHash: hash}
 			}
-			return Decision{Verdict: NeedsConfirmation, Reason: "signed by " + c.DKIM[other].Domain + ", not " + strings.ToLower(want), SignatureHash: hash}
+			return Decision{Verdict: Dropped, Reason: "signed by " + c.DKIM[other].Domain + ", not " + strings.ToLower(want), SignatureHash: hash}
 		}
-		return Decision{Verdict: NeedsConfirmation, Reason: "no DKIM signature from " + strings.ToLower(want)}
+		return Decision{Verdict: Dropped, Reason: "no DKIM signature from " + strings.ToLower(want)}
 	}
 	sig := c.DKIM[si]
 	with := func(v Verdict, reason string) Decision {
@@ -246,23 +246,20 @@ func Decide(w Worker, r Received, automatic string, firstSigners map[string]stri
 	}
 	switch skew := c.DateSkewSeconds; {
 	case skew == nil:
-		return with(NeedsConfirmation, "it has no single signed date")
+		return with(Dropped, "it has no single signed date")
 	case *skew < -MaxDateAgeSecs || *skew > MaxDateAheadSecs:
-		return with(NeedsConfirmation, "its signed date is too far from when it arrived")
+		return with(Dropped, "its signed date is too far from when it arrived")
 	}
 	if !r.BootAttested {
-		return with(NeedsConfirmation, "the mail edge that received it wasn't attested")
+		return with(Dropped, "the mail edge that received it wasn't attested")
 	}
 	inTo := listed(c.Headers.To, w.Address)
 	inCc := listed(c.Headers.Cc, w.Address)
 	if !recipientSigned(sig, inTo, inCc) {
-		return with(NeedsConfirmation, "the email agent's address isn't in a signed To or Cc (Bcc)")
+		return with(Dropped, "the email agent's address isn't in a signed To or Cc (Bcc)")
 	}
 	if !inTo {
 		return with(Context, "the email agent was only copied (Cc)")
-	}
-	if !requester.AutoRun {
-		return with(NeedsConfirmation, "this owner's jobs each need confirming")
 	}
 	return with(Request, "")
 }

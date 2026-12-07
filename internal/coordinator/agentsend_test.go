@@ -11,13 +11,13 @@ import (
 )
 
 // newAgentSendRig is a send rig on an enrolled coordinator, so the edge
-// takes the requester list and nothing holds a reply for it.
+// takes the owner list.
 func newAgentSendRig(t *testing.T) *sendRig {
 	t.Helper()
 	r := sendRigOn(t, genRig(t, MailConfig{Send: true}), modeFull)
 	r.pass()
-	if s := r.settings(r.w.ID); s.RoutingUnsent {
-		t.Fatalf("the edge hasn't the requesters: %+v", s)
+	if s := r.settings(r.w.ID); !s.OwnersSent || len(s.EdgeOwners) == 0 {
+		t.Fatalf("the edge hasn't the owners: %+v", s)
 	}
 	return r
 }
@@ -214,8 +214,7 @@ func TestAnAgentsReplyWakesTheMailLoop(t *testing.T) {
 	}
 }
 
-// A reply waits for a reviewer, with why, when the worker was paused or a
-// recipient's mail doesn't run by itself.
+// A reply waits for a reviewer, with why, when the worker was paused.
 func TestAReplyWithoutSignOffIsHeldWithItsReason(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -228,16 +227,6 @@ func TestAReplyWithoutSignOffIsHeldWithItsReason(t *testing.T) {
 				r.t.Errorf("setPaused: %+v", res)
 			}
 		}, held: heldPaused},
-		{name: "recipient", during: func(r *sendRig) {
-			r.c.change(r.w.ID, anyDevice, func(t *Tree) error {
-				s, err := loadMailSettings(t)
-				if err != nil {
-					return err
-				}
-				s.Requesters[0].AutoRun = false
-				return writeJSON(t, mailSettingsPath, s)
-			})
-		}, held: heldRecipient},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newAgentSendRig(t)

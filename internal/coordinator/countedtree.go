@@ -8,7 +8,6 @@ import (
 	"log"
 	"maps"
 	"slices"
-	"strings"
 	"time"
 )
 
@@ -308,7 +307,7 @@ func (t *Tree) noteTakenAway(path string, data []byte) error {
 		if err := json.Unmarshal(data, &now); err != nil {
 			return err
 		}
-		if !was.Paused && now.Paused || droppedRequester(was.Requesters, now.Requesters) {
+		if !was.Paused && now.Paused {
 			t.countChange()
 		}
 	case replySettingsPath:
@@ -337,18 +336,6 @@ func (t *Tree) noteTakenAway(path string, data []byte) error {
 		}
 	}
 	return nil
-}
-
-// droppedRequester is whether now lacks a requester was had, or has one's
-// automatic runs off that was had on.
-func droppedRequester(was, now []Requester) bool {
-	for _, r := range was {
-		i := slices.IndexFunc(now, func(q Requester) bool { return strings.EqualFold(q.Address, r.Address) })
-		if i < 0 || r.AutoRun && !now[i].AutoRun {
-			return true
-		}
-	}
-	return false
 }
 
 // dropAsks cancels a draft's approval emails, which the vault counts.

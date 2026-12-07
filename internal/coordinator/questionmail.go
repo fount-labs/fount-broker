@@ -69,14 +69,12 @@ func (c *Coordinator) askQuestions(t *Tree, th *threadRecord, mb *Mailbox, rs *r
 }
 
 // answersByMail says to's reply on th would answer a question there now: the
-// worker isn't paused, and to is a requester on th paired to run by itself
-// with the domain that signs their mail.
+// worker isn't paused, and to is an owner on th the edge has taken.
 func answersByMail(th *threadRecord, s *MailSettings, to string) bool {
 	if to == "" || s.Paused || !th.hasParticipant(to) {
 		return false
 	}
-	req := s.requester(to)
-	return req != nil && req.AutoRun && req.DKIMDomain != ""
+	return isOwner(s.EdgeOwners, to)
 }
 
 // emailQuestion emails q to its requester, once, and marks it emailed at

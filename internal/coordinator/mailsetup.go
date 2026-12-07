@@ -58,39 +58,30 @@ var ErrMailboxTaken = errors.New("another email agent has that address")
 
 // MailSetup is what a worker starts its Cloud life with.
 type MailSetup struct {
-	Mailbox      Mailbox          `json:"mailbox"`
-	Requesters   []SetupRequester `json:"requesters"`
-	Instructions string           `json:"instructions"`
+	Mailbox Mailbox `json:"mailbox"`
+	// Requesters are from old Desktops and ignored: who may email a
+	// worker is its owners (owners.go), worked out from its team.
+	Requesters   []json.RawMessage `json:"requesters"`
+	Instructions string            `json:"instructions"`
 	// Worker is the creating device's worker.json, kept as it came.
 	Worker json.RawMessage `json:"worker"`
 	// Reply is setReplyMode's args, without a base revision: chosen when
 	// the worker is made, with nothing preselected (decision 7).
 	Reply SetupReply `json:"reply"`
-	// AutoRun is from old Desktops and ignored: a requester's mail always
-	// runs (permissions.md decision 11).
+	// AutoRun is from old Desktops and ignored: an owner's mail always runs.
 	AutoRun bool `json:"autoRun"`
 	// Acknowledge is from old Desktops and ignored: the acknowledgement
 	// was removed (2026-12-02).
 	Acknowledge bool `json:"acknowledge,omitempty"`
-	// RoutingVersion is the version at which the device wrote exactly these
-	// requesters to the edge (PUT /routing), or 0 when it hasn't.
+	// RoutingVersion is the version at which the device wrote an owner list
+	// to the edge (PUT /routing), or 0 when it hasn't: the coordinator's
+	// first write goes above it.
 	RoutingVersion uint64 `json:"routingVersion"`
 }
 
-// SetupRequester is a requester the creating device named. DKIMDomain is
-// the d= a Desktop worker recorded for them, when one is re-created in Cloud
-// (decision 2). A requester typed in has none: they get their address's
-// domain and automatic runs (typedRequester), and their own signed mail is
-// the proof.
-type SetupRequester struct {
-	Address    string `json:"address"`
-	DKIMDomain string `json:"dkimDomain,omitempty"`
-	AutoRun    bool   `json:"autoRun"`
-}
-
-// SetupReply is the worker's reply settings (draft.go). Mode, SignOff and
-// AcceptDisclosure are from old Desktops and ignored; the owner (a
-// requester) whose address notices go to first; and the firm footers name.
+// SetupReply is the worker's reply settings (draft.go). Mode, SignOff,
+// Owner and AcceptDisclosure are from old Desktops and ignored; Firm is the
+// name footers give.
 type SetupReply struct {
 	Mode             string `json:"mode"`
 	SignOff          bool   `json:"signOff"`
@@ -138,28 +129,8 @@ func (s *MailSetup) check() error {
 		return err
 	}
 	s.Mailbox.Address, _ = mailAddress(s.Mailbox.Address)
-	if len(s.Requesters) > maxRequesters {
-		return fmt.Errorf("%w: an email agent has at most %d requesters", ErrInvalid, maxRequesters)
-	}
-	seen := map[string]bool{}
-	for i := range s.Requesters {
-		a, err := mailAddress(s.Requesters[i].Address)
-		if err != nil {
-			return err
-		}
-		if strings.HasSuffix(a, "@"+domainOf(s.Mailbox.Address)) {
-			return fmt.Errorf("%w: %s is an email agent's address, which can't send work", ErrInvalid, a)
-		}
-		if seen[a] {
-			return fmt.Errorf("%w: %s is listed twice", ErrInvalid, a)
-		}
-		seen[a] = true
-		s.Requesters[i].Address = a
-		if d := s.Requesters[i].DKIMDomain; d != "" {
-			if _, err := mailAddress("x@" + d); err != nil || d != strings.ToLower(d) {
-				return fmt.Errorf("%w: %q isn't a DKIM domain", ErrInvalid, d)
-			}
-		}
+	if len(s.Requesters) > 256 {
+		return fmt.Errorf("%w: too many requesters", ErrInvalid)
 	}
 	if len(s.Instructions) > maxSetupInstruction || !utf8.ValidString(s.Instructions) {
 		return fmt.Errorf("%w: instructions are UTF-8 of at most %d bytes", ErrInvalid, maxSetupInstruction)
@@ -184,16 +155,7 @@ func (s *MailSetup) check() error {
 	if len([]rune(r.Firm)) > maxFirmChars {
 		return fmt.Errorf("%w: firm is at most %d characters", ErrInvalid, maxFirmChars)
 	}
-	if r.Owner != "" {
-		owner, err := mailAddress(r.Owner)
-		if err != nil {
-			return err
-		}
-		if !seen[owner] {
-			return fmt.Errorf("%w: the owner %s isn't a requester", ErrInvalid, owner)
-		}
-		r.Owner = owner
-	}
+	r.Owner = ""
 	return nil
 }
 
@@ -302,22 +264,7 @@ func writeMailSetup(t *Tree, s *MailSetup, device string, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	for _, r := range s.Requesters {
-		if ms.requester(r.Address) != nil {
-			continue
-		}
-		q := typedRequester(r.Address, now)
-		if r.DKIMDomain != "" {
-			q.DKIMDomain, q.AutoRun, q.SignerAt = r.DKIMDomain, r.AutoRun, now
-		}
-		ms.addRequester(q)
-	}
-	ms.RoutingUnsent = s.RoutingVersion == 0 && len(ms.Requesters) > 0
 	ms.RoutingVersion = max(ms.RoutingVersion, s.RoutingVersion)
-	if s.AutoRun != ms.AutoRun {
-		ms.AutoRun = s.AutoRun
-		ms.AutoRunRev++
-	}
 	if err := writeJSON(t, mailSettingsPath, ms); err != nil {
 		return err
 	}

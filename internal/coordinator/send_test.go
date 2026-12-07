@@ -203,8 +203,8 @@ func sendRigOn(t *testing.T, r *mailRig, mode string) *sendRig {
 }
 
 // drafted delivers a request from dana and waits for its draft, held for
-// review: dana's mail stops running by itself while the job runs
-// (heldRecipient), and runs by itself again once the draft waits.
+// review: the worker is paused while the job runs (heldPaused), and resumed
+// once the draft waits.
 func (r *sendRig) drafted() (*threadRecord, *threadEntry) {
 	r.t.Helper()
 	r.runner.mu.Lock()
@@ -213,7 +213,7 @@ func (r *sendRig) drafted() (*threadRecord, *threadEntry) {
 		if prev != nil {
 			prev(ws)
 		}
-		r.setDanaAutoRun(false)
+		r.setPausedHere(true)
 	}
 	r.runner.mu.Unlock()
 	id := r.edge.deliver(r.mb, email{from: "dana@example.com", to: testWorkerAddr, subject: "Q3 close"})
@@ -224,26 +224,23 @@ func (r *sendRig) drafted() (*threadRecord, *threadEntry) {
 	r.runner.mu.Lock()
 	r.runner.act = prev
 	r.runner.mu.Unlock()
-	r.setDanaAutoRun(true)
+	r.setPausedHere(false)
 	th, _ = r.c.thread(anyDevice, r.w.ID, th.ID)
-	if d := draftOn(r.t, th).Draft; d.Held != heldRecipient {
+	if d := draftOn(r.t, th).Draft; d.Held != heldPaused {
 		r.t.Fatalf("the draft isn't held: %+v", d)
 	}
 	return th, draftOn(r.t, th)
 }
 
-func (r *sendRig) setDanaAutoRun(on bool) {
+// setPausedHere sets the worker's pause in its settings alone.
+func (r *sendRig) setPausedHere(on bool) {
 	r.t.Helper()
 	if err := r.c.change(r.w.ID, anyDevice, func(t *Tree) error {
 		s, err := loadMailSettings(t)
 		if err != nil {
 			return err
 		}
-		for i := range s.Requesters {
-			if strings.EqualFold(s.Requesters[i].Address, "dana@example.com") {
-				s.Requesters[i].AutoRun = on
-			}
-		}
+		s.Paused = on
 		return writeJSON(t, mailSettingsPath, s)
 	}); err != nil {
 		r.t.Fatal(err)
@@ -499,8 +496,9 @@ func TestAStaleApprovalIsRefused(t *testing.T) {
 
 func TestAReviewerApprovesAndANonMemberCant(t *testing.T) {
 	f := newTeamFixture(t)
+	f.c.noteVerifiedEmail("acme", "dana@example.com")
 	mb := newMailbox(t, testWorkerAddr)
-	if err := f.c.SetMailbox(f.w1.ID, mb, []Requester{{Address: "dana@example.com"}}); err != nil {
+	if err := f.c.SetMailbox(f.w1.ID, mb); err != nil {
 		t.Fatal(err)
 	}
 	var threadID string
@@ -595,50 +593,6 @@ func TestAReviewerApprovesAndANonMemberCant(t *testing.T) {
 	payload, sig, _ := splitToken(so.Signature)
 	if !ed25519.Verify(f.reviewer.pub(), append([]byte(ApprovalContext), payload...), sig) {
 		t.Error("the sign-off's signature doesn't verify")
-	}
-}
-
-// A reply to an approval email an older coordinator sent approves nothing
-// and starts no turn: the thread says to approve in Fount.
-func TestAReplyToAnOldApprovalEmailIsRefused(t *testing.T) {
-	r := newSendRig(t, modeFull)
-	th, e := r.drafted()
-	var ask approvalAsk
-	if err := r.c.change(r.w.ID, anyDevice, func(tr *Tree) error {
-		cur, err := loadThread(tr, th.ID)
-		if err != nil {
-			return err
-		}
-		d := cur.entry(e.ID).Draft
-		ask = approvalAsk{DraftRev: d.DraftRev, Binding: d.Binding, To: "dana@example.com", ExpiresAt: time.Now().Add(time.Hour).UTC().Truncate(time.Second), SendID: d.SendID}
-		d.Ask = &ask
-		return saveThread(tr, cur)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	// As the old email's Message-ID: the ask's token, then the thread's reply token.
-	_, rest, _ := strings.Cut(r.draft(th.ID, e.ID).MessageID, ".")
-	_, replyToken, _ := strings.Cut(rest, ".")
-	old := "<fm." + r.c.approvalToken(r.w.ID, th.ID, e.ID, &ask) + "." + replyToken
-	jobs := len(th.Jobs)
-	r.edge.deliver(r.mb, email{from: "dana@example.com", to: testWorkerAddr, subject: "Re: Q3 close", inReplyTo: old})
-	r.pass()
-	r.pass()
-	th, _ = r.c.thread(anyDevice, r.w.ID, th.ID)
-	if d := r.draft(th.ID, e.ID); d.State != draftPending || d.Approval != nil {
-		t.Fatalf("the draft %+v", d)
-	}
-	if len(th.Jobs) != jobs {
-		t.Fatalf("a turn started: %+v", th.Jobs)
-	}
-	found := false
-	for _, en := range th.Entries {
-		if en.Kind == entryEvent && en.Code == "approval_refused" && strings.Contains(en.Args["reason"], "approve in Fount") {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatal("the thread doesn't say why")
 	}
 }
 

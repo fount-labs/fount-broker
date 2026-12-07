@@ -177,7 +177,7 @@ func TestIntakeReleasesItsSlotOnError(t *testing.T) {
 	r.intake.set(func(f *fakeIntake) { f.down, f.refuse = false, true })
 	r.pass()
 	poolIdle(t, r.pool)
-	if a := r.ledger(w.ID).Acted[down]; a.Outcome != outcomeHeld {
+	if a := r.ledger(w.ID).Acted[down]; a.Outcome != outcomeNotRun {
 		t.Fatalf("refused intake: %+v", a)
 	}
 

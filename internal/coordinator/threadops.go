@@ -23,9 +23,8 @@ import (
 // channel's device, never a field of the body.
 //
 // Built: startThread (a worker operation), sendNote, cancelJob, markRead
-// (threadread.go), draftReply (draftops.go), and the mail operations
-// (mailops.go): runHeldMail and addRequester on a thread, and the worker's
-// mail settings, and the questions (question.go). Every other
+// (threadread.go), draftReply (draftops.go), the worker's pause
+// (mailops.go), and the questions (question.go). Every other
 // operation Desktop knows is ErrUnsupported, by name, so a client can tell
 // "not here yet" from a bad request.
 
@@ -177,9 +176,6 @@ func parseThreadOp(env opEnvelope, threadID string) (args any, hash string, err 
 		args, err = a, checkID("job", a.JobID)
 	default:
 		var known bool
-		if args, known, err = parseMailThreadOp(env); known {
-			break
-		}
 		if args, known, err = parseQuestionOp(env); known {
 			break
 		}
@@ -382,10 +378,6 @@ func (c *Coordinator) applyThreadOp(device, workerID, threadID string, env opEnv
 			ids, fx, err = c.sendNote(t, th, device, a, rev, now)
 		case cancelArgs:
 			fx, err = cancelJob(th, a, rev)
-		case heldMailArgs:
-			fx, err = c.runHeldMail(t, th, a, rev)
-		case mailRequesterArgs:
-			err = c.addRequesterFromMail(t, th, a, rev, now)
 		case questionArgs:
 			ids, fx, err = c.applyQuestion(t, th, device, a, rev, now)
 		case draftOp:
@@ -620,7 +612,7 @@ func (c *Coordinator) thread(device, workerID, threadID string) (*threadRecord, 
 		if err = th.withSources(t); err != nil {
 			return err
 		}
-		return th.withReply(t)
+		return c.withReply(t, th)
 	})
 	return th, err
 }

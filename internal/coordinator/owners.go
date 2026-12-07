@@ -1,6 +1,7 @@
 package coordinator
 
 import (
+	"errors"
 	"slices"
 	"strings"
 )
@@ -63,4 +64,17 @@ func (c *Coordinator) ownersLocked(workerID, address string) []string {
 // isOwner says addr is one of owners.
 func isOwner(owners []string, addr string) bool {
 	return slices.ContainsFunc(owners, func(o string) bool { return strings.EqualFold(o, strings.TrimSpace(addr)) })
+}
+
+// treeOwners are the owners of workerID, whose tree t is, or none when it
+// has no mailbox.
+func (c *Coordinator) treeOwners(t *Tree, workerID string) ([]string, error) {
+	mb, err := loadMailbox(t)
+	if errors.Is(err, ErrNoMailbox) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return c.ownersOf(workerID, mb.Address), nil
 }

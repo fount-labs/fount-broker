@@ -306,11 +306,11 @@ func (c *Coordinator) forwardQuestion(t *Tree, th *threadRecord, q *threadEntry,
 	}
 	allowed := th.hasParticipant(to)
 	if allowed {
-		s, err := loadMailSettings(t)
+		owners, err := c.treeOwners(t, th.WorkerID)
 		if err != nil {
 			return nil, err
 		}
-		allowed = s.requester(to) != nil
+		allowed = isOwner(owners, to)
 	}
 	if !allowed {
 		return nil, refusal{code: CodeRecipientNotAllowed, detail: map[string]string{"to": to}}
