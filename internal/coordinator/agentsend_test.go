@@ -375,12 +375,21 @@ func TestAReplyToNoOwnerStaysFailed(t *testing.T) {
 	}
 }
 
-func TestOnlyRepliesAndQuestionsAreGatedOnOwners(t *testing.T) {
+func TestRepliesQuestionsAndThreadNoticesAreGatedOnOwners(t *testing.T) {
 	r := newSendRig(t, modeFull)
-	for kind, gated := range map[string]bool{sendKindReply: true, sendKindQuestion: true, sendKindNotice: false, sendKindInvite: false} {
-		got := r.c.notOwners(r.w.ID, &sendRecord{Kind: kind, To: []string{"dana@example.com", "eve@else.example"}})
-		if want := gated; (len(got) == 1 && got[0] == "eve@else.example") != want || (!want && got != nil) {
-			t.Errorf("%s: %v", kind, got)
+	for _, c := range []struct {
+		kind, thread string
+		gated        bool
+	}{
+		{sendKindReply, "thr_1", true},
+		{sendKindQuestion, "thr_1", true},
+		{sendKindNotice, "thr_1", true},
+		{sendKindNotice, "", false},
+		{sendKindInvite, "", false},
+	} {
+		got := r.c.notOwners(r.w.ID, &sendRecord{Kind: c.kind, ThreadID: c.thread, To: []string{"dana@example.com", "eve@else.example"}})
+		if (len(got) == 1 && got[0] == "eve@else.example") != c.gated || (!c.gated && got != nil) {
+			t.Errorf("%s on %q: %v", c.kind, c.thread, got)
 		}
 	}
 }

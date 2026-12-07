@@ -393,8 +393,8 @@ func (c *Coordinator) attemptSend(ctx context.Context, sender MailSender, keys *
 	default:
 		return sendOutcome{retry: sendBackoff(r.Tries), why: retryQueryUnknown}
 	}
-	// The last gate (email-only-agents.md C3): a reply or question posts
-	// only to the worker's owners as they are now. One removed since it was
+	// The last gate (email-only-agents.md C3): a reply, a question or a
+	// notice about a thread posts only to the worker's owners as they are now. One removed since it was
 	// built fails it, and recordOutcome builds it again for the rest.
 	if who := c.notOwners(workerID, r); len(who) > 0 {
 		log.Printf("worker %s: send %s not posted: %d recipients are no longer owners", workerID, r.ID, len(who))
@@ -602,9 +602,12 @@ func (c *Coordinator) recordOutcome(workerID, id string, out sendOutcome) error 
 }
 
 // notOwners are r's recipients who aren't workerID's owners now, when r is
-// a reply or a question: nobody else may get one.
+// a reply, a question or a notice about a thread (a failed or stopped job,
+// a bounce, an email not run): nobody else may get one. An account's own
+// notices, which carry no thread, go to its admins.
 func (c *Coordinator) notOwners(workerID string, r *sendRecord) []string {
-	if r.Kind != sendKindReply && r.Kind != sendKindQuestion {
+	threadNotice := r.Kind == sendKindNotice && r.ThreadID != ""
+	if r.Kind != sendKindReply && r.Kind != sendKindQuestion && !threadNotice {
 		return nil
 	}
 	owners := c.ownersOf(workerID, "")
