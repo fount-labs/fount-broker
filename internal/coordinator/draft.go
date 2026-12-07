@@ -59,12 +59,9 @@ type draftEntry struct {
 	// (draftfiles.go). FileHashes are each one's SHA-256, hex, which a signed
 	// approval names. Sources are the files the job was given that an outbox
 	// file is a copy of, edited or not, by its path (keepOutboxSources).
-	// Summaries are what the job said changed in each outbox file, by its
-	// path (keepOutputSummaries).
 	Files      []string                `json:"files,omitempty"`
 	FileHashes map[string]string       `json:"fileHashes,omitempty"`
 	Sources    map[string]outboxSource `json:"sources,omitempty"`
-	Summaries  map[string]string       `json:"summaries,omitempty"`
 	// Names are the names the email carries files under where they aren't
 	// their own, by path: a later version of a file sent before on the
 	// thread, "Q3 report v2.xlsx" (versionName).
@@ -367,12 +364,6 @@ func (c *Coordinator) resultDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *re
 				}
 				d.Sources[p] = src
 			}
-			if s, ok := turn.Summaries[p]; ok {
-				if d.Summaries == nil {
-					d.Summaries = map[string]string{}
-				}
-				d.Summaries[p] = s
-			}
 		}
 	}
 	id, err := th.push(rev, now, threadEntry{Kind: entryDraft, JobID: turn.JobID, Draft: d})
@@ -381,7 +372,7 @@ func (c *Coordinator) resultDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *re
 	}
 	err = c.buildDraft(t, th, mb, rs, id, d, 1, now)
 	if isRefusal(err) && len(d.Files) > 0 {
-		d.Files, d.Sources, d.Summaries = nil, nil, nil
+		d.Files, d.Sources = nil, nil
 		err = c.buildDraft(t, th, mb, rs, id, d, 1, now)
 	}
 	if isRefusal(err) || errors.Is(err, ErrInvalid) {
@@ -476,17 +467,12 @@ func (c *Coordinator) buildDraft(t *Tree, th *threadRecord, mb *Mailbox, rs *rep
 		files = append(files, outFile{Name: name, Data: data})
 		names = append(names, name)
 	}
-	// A result's files are named once, in its Changes list.
-	attached, outputs := names, []outputLine(nil)
-	if d.Content == draftContentResult {
-		attached, outputs = nil, d.outputLines(names)
-	}
 	parts := []string{sendKindReply, draftID, fmt.Sprint(d.DraftRev), fmt.Sprint(attempt)}
 	r := &sendRecord{
 		ID: c.sendID(th.WorkerID, parts...), Kind: sendKindReply, ThreadID: th.ID, DraftID: draftID,
 		DraftRev: d.DraftRev, Attempt: attempt, State: sendDraft, To: d.To,
 	}
-	text := renderBody(d.Text, attached, outputs)
+	text := renderBody(d.Text, names)
 	raw, err := c.buildOut(t, th, mb, r, parts, d.Subject, d.InReplyTo, d.References, text, files, now)
 	if err != nil {
 		return err
@@ -536,37 +522,6 @@ func (th *threadRecord) versionName(draftID, name, hash string) string {
 		stem, ext = name, ""
 	}
 	return fmt.Sprintf("%s v%d%s", stem, n, ext)
-}
-
-// outputLines are d's files as its reply lists them, by the names in names:
-// what the job said changed in each, or else changed from the file it is a
-// copy of, or new. A Context file sent unchanged is unchanged whatever the
-// job said. A member's save of a file is the file it replaced, changed.
-func (d *draftEntry) outputLines(names []string) []outputLine {
-	var out []outputLine
-	for i, p := range d.Files {
-		from := d.origin(p)
-		summary := "new"
-		if src, ok := d.Sources[from]; ok {
-			summary = "changed"
-			if d.FileHashes[p] == src.SHA256 {
-				out = append(out, outputLine{Name: names[i], Summary: "unchanged"})
-				continue
-			}
-		}
-		out = append(out, outputLine{Name: names[i], Summary: cmp.Or(d.Summaries[from], summary)})
-	}
-	return out
-}
-
-// origin is the outbox file d's file p is, through members' saves of it.
-func (d *draftEntry) origin(p string) string {
-	for _, ed := range slices.Backward(d.Edits) {
-		if ed.Path == p {
-			p = ed.From
-		}
-	}
-	return p
 }
 
 // binding is the hash an email approval is bound to (m4 §3.3): the
@@ -744,7 +699,7 @@ func draftViews(head entryHead, th *threadRecord, e threadEntry) []DisplayEntry 
 	}
 	var files []attachmentView
 	for _, p := range d.Files {
-		a := attachmentView{Name: d.sentName(p), Path: p, Note: d.Summaries[d.origin(p)]}
+		a := attachmentView{Name: d.sentName(p), Path: p}
 		if src, ok := d.Sources[p]; ok {
 			a.Source = src.Path
 		}
@@ -757,12 +712,8 @@ func draftViews(head entryHead, th *threadRecord, e threadEntry) []DisplayEntry 
 		// the order of d's.
 		sent = prefixRoot + th.rootThreadDir() + d.Folder + "/"
 		files = nil
-		for i, p := range d.SentFiles {
-			a := attachmentView{Name: path.Base(p), Path: p}
-			if len(d.SentFiles) == len(d.Files) {
-				a.Note = d.Summaries[d.origin(d.Files[i])]
-			}
-			files = append(files, a)
+		for _, p := range d.SentFiles {
+			files = append(files, attachmentView{Name: path.Base(p), Path: p})
 		}
 	}
 	for _, ed := range d.Edits {

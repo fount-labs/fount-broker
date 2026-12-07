@@ -313,12 +313,8 @@ unless the job put an outbox file there itself. An outbox file that is a file
 the job was given names it in `jobs/<job id>/outbox.json`: the one with its
 bytes (`same`), or else the one with its name, a ` v<n>` aside, preferring
 the job's own thread, then `files/`. An unchanged copy of the thread's own
-file isn't attached; the reply's Changes list names each file it carries,
-once, as `- name: summary`. The summary is the one line the job wrote for
-that file in `scratch/outputs.json` (`{path: summary}`, by the path it wrote
-it at), kept at `jobs/<job id>/summaries.json` and on the turn's and the
-reply's files as their `note`; else `changed` or `new`. An unchanged Context
-file is always `unchanged`. `scratch/` is otherwise thrown away, and any
+file isn't attached; the reply's Attached list names each file it carries,
+once, by name alone. `scratch/` is thrown away unread, and any
 other change, an input's, is dropped and counted. A
 thread's turn lists the job's outbox; a turn from before this lists its
 proposals as files, a pending one by its kept

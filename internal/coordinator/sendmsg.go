@@ -259,34 +259,17 @@ func replySubject(subject string) string {
 	return "Re: " + subject
 }
 
-// outputLine is a file a reply carries, as its Changes list names it
-// (body.rs's ChangedFile): the name it's sent under, never its folders, and
-// "changed", "new" or "unchanged".
-type outputLine struct {
-	Name, Summary string
-}
-
 // renderBody is the agent's markdown as the email's text: each citation
-// [[path?page=N|alias]] becomes [n] over a Sources list, the files carried
-// are listed, as attached or, a result's, in its Changes with what each is.
-func renderBody(markdown string, attached []string, changes []outputLine) string {
+// [[path?page=N|alias]] becomes [n] over a Sources list, and the files
+// carried are listed by the names they're sent under, nothing more
+// (email-only-agents.md C10).
+func renderBody(markdown string, attached []string) string {
 	text, sources := markCitations(markdown)
 	sections := []string{strings.TrimRight(text, " \t\n")}
 	if len(attached) > 0 {
 		lines := []string{"Attached"}
 		for _, name := range attached {
 			lines = append(lines, "- "+name)
-		}
-		sections = append(sections, strings.Join(lines, "\n"))
-	}
-	if len(changes) > 0 {
-		lines := []string{"Changes"}
-		for _, c := range changes {
-			line := "- " + c.Name
-			if s := strings.TrimSpace(c.Summary); s != "" {
-				line += ": " + s
-			}
-			lines = append(lines, line)
 		}
 		sections = append(sections, strings.Join(lines, "\n"))
 	}

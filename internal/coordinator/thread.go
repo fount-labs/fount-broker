@@ -135,14 +135,12 @@ type threadEntry struct {
 	// here too. Proposed and Decided are a turn's from before jobs only read
 	// the worker's Files: the changes it proposed (jobs/<job id>/proposed/),
 	// by the path each would have in the worker root, and what became of
-	// each one decided. They are only shown. Summaries are what the job said
-	// changed in each of its outputs, by tree path (keepOutputSummaries).
-	JobID     string            `json:"jobId,omitempty"`
-	State     string            `json:"state,omitempty"`
-	Outputs   []string          `json:"outputs,omitempty"`
-	Summaries map[string]string `json:"summaries,omitempty"`
-	Proposed  []string          `json:"proposed,omitempty"`
-	Decided   map[string]string `json:"decided,omitempty"`
+	// each one decided. They are only shown.
+	JobID    string            `json:"jobId,omitempty"`
+	State    string            `json:"state,omitempty"`
+	Outputs  []string          `json:"outputs,omitempty"`
+	Proposed []string          `json:"proposed,omitempty"`
+	Decided  map[string]string `json:"decided,omitempty"`
 	// An event's code and arguments: fixed text, filled in when shown.
 	Code string            `json:"code,omitempty"`
 	Args map[string]string `json:"args,omitempty"`
@@ -357,19 +355,18 @@ type jobView struct {
 // failed when it fails. A job the thread already saw end is never changed
 // again: a cancel the thread recorded stands even if the job finished first.
 // left lists what a finished job left. It reports whether anything changed.
-// jobFiles are what a finished job left: its outbox and what changed in each
-// file, and its turn summary, nil when its events have none that holds.
+// jobFiles are what a finished job left: its outbox, and its turn summary,
+// nil when its events have none that holds.
 type jobFiles struct {
-	outputs   []string
-	summaries map[string]string
-	turn      *turnSummary
-	enclave   *RunnerEnclave
+	outputs []string
+	turn    *turnSummary
+	enclave *RunnerEnclave
 }
 
 // endTurn fills an ended turn from what its job left, and asks the question
 // the job ended on.
 func (th *threadRecord) endTurn(e *threadEntry, f jobFiles, rev uint64, now time.Time) error {
-	e.State, e.Outputs, e.Summaries, e.Enclave = turnDone, f.outputs, f.summaries, f.enclave
+	e.State, e.Outputs, e.Enclave = turnDone, f.outputs, f.enclave
 	if f.turn == nil {
 		return nil
 	}
@@ -500,8 +497,6 @@ func (c *Coordinator) follow(t *Tree, th *threadRecord) (bool, error) {
 	left := func(jobID string) jobFiles {
 		var f jobFiles
 		f.outputs = t.List(jobOutbox(jobID))
-		// Summaries that don't read are left out, as a job without them.
-		_, _ = readJSON(t, outputSummariesPath(jobID), &f.summaries)
 		if events, err := t.Read(prefixJobs + jobID + "/events.jsonl"); err == nil {
 			// A summary that doesn't hold is dropped; the error would quote
 			// nothing, but the turn shows its state and files without it.
@@ -636,7 +631,6 @@ type attachmentView struct {
 	// Source is the worker-root path of the given file an outbox file is a
 	// copy of, edited or not.
 	Source string `json:"source,omitempty"`
-	Note   string `json:"note,omitempty"`
 }
 
 type eventView struct {
@@ -746,7 +740,7 @@ func (th *threadRecord) display(since uint64) []DisplayEntry {
 				v.Steps = []workStep{}
 			}
 			for _, p := range e.Outputs {
-				v.Files = append(v.Files, attachmentView{Name: path.Base(p), Path: p, Note: e.Summaries[p], Source: th.sources[e.JobID][p].Path})
+				v.Files = append(v.Files, attachmentView{Name: path.Base(p), Path: p, Source: th.sources[e.JobID][p].Path})
 			}
 			for _, p := range e.Proposed {
 				// Accepting or discarding a proposal removed its file.
