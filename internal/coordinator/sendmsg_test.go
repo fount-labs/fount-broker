@@ -88,7 +88,7 @@ func TestAnEmailIsPlainAndHTMLThenItsFiles(t *testing.T) {
 	if !strings.Contains(plain, "| 1 | 2 |") || !strings.Contains(plain, "Done.") || !strings.Contains(plain, "- total.xlsx") {
 		t.Errorf("plain part %q", plain)
 	}
-	for _, s := range []string{"<table>", "<td>1</td>", "Done.", "<li>total.xlsx</li>", "logo"} {
+	for _, s := range []string{"<table ", ">1</td>", "Done.", ">total.xlsx</li>", "logo"} {
 		if !strings.Contains(html, s) {
 			t.Errorf("html part has no %q:\n%s", s, html)
 		}
@@ -101,6 +101,37 @@ func TestAnEmailIsPlainAndHTMLThenItsFiles(t *testing.T) {
 	for _, s := range []string{"[1]", "Sources", "x.md"} {
 		if strings.Contains(plain, s) {
 			t.Errorf("the plain part has %q:\n%s", s, plain)
+		}
+	}
+}
+
+func TestEveryElementOfAnEmailCarriesItsOwnStyle(t *testing.T) {
+	md := "# Title\n\nText with `code` and a [link](https://example.com).\n\n" +
+		"- one\n- two\n\n1. first\n\n> quoted\n\n```\nx := \"a\" < b\n```\n\n---\n\n| a | b |\n|---|--:|\n| 1 | 2 |\n"
+	out := emailHTML(md)
+	if strings.Contains(out, "<style") {
+		t.Errorf("a <style> block, which clients drop:\n%s", out)
+	}
+	for _, tag := range []string{"<h1", "<p", "<code", "<a", "<ul", "<ol", "<li", "<blockquote", "<pre", "<hr", "<table", "<th", "<td"} {
+		for _, rest := range strings.Split(out, tag)[1:] {
+			if rest[0] != ' ' && rest[0] != '>' && rest[0] != '/' {
+				continue // a longer tag, <pre> for <p>
+			}
+			open := rest[:strings.IndexByte(rest, '>')]
+			if !strings.Contains(open, ` style="`) && !(tag == "<code" && strings.HasPrefix(rest, ">x :=")) {
+				t.Errorf("%s with no style: %s%s>", tag, tag, open)
+			}
+		}
+	}
+	for _, s := range []string{`text-align:right">2</td>`, "x := &quot;a&quot; &lt; b"} {
+		if !strings.Contains(out, s) {
+			t.Errorf("no %q:\n%s", s, out)
+		}
+	}
+	// A quote inside a style ends the attribute early; the style is each tag's last attribute.
+	for _, attr := range strings.Split(out, ` style="`)[1:] {
+		if end := strings.IndexByte(attr, '"'); attr[end+1] != '>' {
+			t.Errorf("a broken style attribute: %.80s", attr)
 		}
 	}
 }
