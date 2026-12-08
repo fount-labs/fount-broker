@@ -311,18 +311,10 @@ func replySubject(subject string) string {
 }
 
 // renderBody is the agent's markdown as the email's text, with its
-// citations taken out, and the files carried listed by the names they're
-// sent under, nothing more (email-only-agents.md C10).
-func renderBody(markdown string, attached []string) string {
-	sections := []string{strings.TrimRight(stripCitations(markdown), " \t\n")}
-	if len(attached) > 0 {
-		lines := []string{"Attached"}
-		for _, name := range attached {
-			lines = append(lines, "- "+name)
-		}
-		sections = append(sections, strings.Join(lines, "\n"))
-	}
-	return strings.Join(sections, "\n\n") + "\n"
+// citations taken out. The files it carries aren't listed: the email
+// client shows them.
+func renderBody(markdown string) string {
+	return strings.TrimRight(stripCitations(markdown), " \t\n") + "\n"
 }
 
 // stripCitations takes each citation [[path?query]] out of markdown, with
