@@ -81,13 +81,11 @@ func TestATurnsOutputsAreReviewWithoutAReply(t *testing.T) {
 	}
 }
 
-func TestRenderBodyListsOutputNamesAndNoLink(t *testing.T) {
-	got := renderBody("See [[files/q3.pdf?page=4]].\n", []string{"Q3 report v2.xlsx", "notes.md"})
-	want := "See.\n\nAttached\n- Q3 report v2.xlsx\n- notes.md\n"
-	if got != want {
-		t.Fatalf("body\n%q\nwant\n%q", got, want)
+func TestRenderBodyTakesOutCitationsAndListsNoFiles(t *testing.T) {
+	if got := renderBody("See [[files/q3.pdf?page=4]].\n"); got != "See.\n" {
+		t.Fatalf("body %q", got)
 	}
-	if got := renderBody("Done.", nil); got != "Done.\n" {
+	if got := renderBody("Done."); got != "Done.\n" {
 		t.Fatalf("bare body %q", got)
 	}
 }
@@ -164,8 +162,7 @@ func TestAnAgentsReplyListsItsOutputsUntilRead(t *testing.T) {
 	}
 	r.pass()
 	raw := strings.ReplaceAll(string(r.send.raw[d.MessageID]), "=\r\n", "")
-	listed := "Attached\r\n- guide.md\r\n- ledger.md\r\n- message v2.md\r\n"
-	for _, want := range []string{listed, `filename="ledger.md"`} {
+	for _, want := range []string{`filename="guide.md"`, `filename="ledger.md"`, `filename="message v2.md"`} {
 		if !strings.Contains(raw, want) {
 			t.Errorf("the reply lacks %q:\n%s", want, raw)
 		}
@@ -173,7 +170,7 @@ func TestAnAgentsReplyListsItsOutputsUntilRead(t *testing.T) {
 	if strings.Contains(raw, "Open in Fount") || strings.Contains(raw, "/t#") {
 		t.Errorf("the reply links into Fount:\n%s", raw)
 	}
-	for _, unwanted := range []string{"outputs.json", "Started the Q3 ledger", "Added a note", "Changes", "unchanged"} {
+	for _, unwanted := range []string{"Attached", "outputs.json", "Started the Q3 ledger", "Added a note", "Changes", "unchanged"} {
 		if strings.Contains(raw, unwanted) {
 			t.Errorf("the reply has %q:\n%s", unwanted, raw)
 		}
@@ -185,9 +182,6 @@ func TestAnAgentsReplyListsItsOutputsUntilRead(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
-	}
-	if strings.Count(raw, "- ledger.md") != 1 {
-		t.Errorf("a result names its files twice:\n%s", raw)
 	}
 	if data, _ := r.c.ReadFile(r.w.ID, prefixRoot+"files/ledger.md"); data != nil {
 		t.Errorf("the job wrote the worker's Files: %q", data)

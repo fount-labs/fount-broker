@@ -65,7 +65,7 @@ func parts(t *testing.T, raw []byte) [][2]string {
 }
 
 func TestAnEmailIsPlainAndHTMLThenItsFiles(t *testing.T) {
-	text := renderBody("| a | b |\n|---|---|\n| 1 | 2 |\n\nDone [[x.md]]. <script>alert(1)</script> ![logo](https://example.com/t.png)\n", []string{"total.xlsx"})
+	text := renderBody("| a | b |\n|---|---|\n| 1 | 2 |\n\nDone [[x.md]]. <script>alert(1)</script> ![logo](https://example.com/t.png)\n")
 	raw, err := buildMessage(outgoing{
 		From: "a@dev.fountbox.com", To: []string{"o@example.com"}, Subject: "Re: x", Date: time.Unix(0, 0),
 		MessageID: "<m@dev.fountbox.com>", Text: text,
@@ -85,10 +85,10 @@ func TestAnEmailIsPlainAndHTMLThenItsFiles(t *testing.T) {
 		t.Fatalf("parts %v", types)
 	}
 	plain, html := got[2][1], got[3][1]
-	if !strings.Contains(plain, "| 1 | 2 |") || !strings.Contains(plain, "Done.") || !strings.Contains(plain, "- total.xlsx") {
+	if !strings.Contains(plain, "| 1 | 2 |") || !strings.Contains(plain, "Done.") || strings.Contains(plain, "Attached") {
 		t.Errorf("plain part %q", plain)
 	}
-	for _, s := range []string{"<table ", ">1</td>", "Done.", ">total.xlsx</li>", "logo"} {
+	for _, s := range []string{"<table ", ">1</td>", "Done.", "logo"} {
 		if !strings.Contains(html, s) {
 			t.Errorf("html part has no %q:\n%s", s, html)
 		}
