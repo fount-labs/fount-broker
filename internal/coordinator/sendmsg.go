@@ -16,17 +16,17 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
-// A worker email's bytes, as Desktop's mail/send/message.rs and body.rs make
-// them: a plain-text body from the agent's markdown, citations as numbered
-// notes over a Sources list, and the files the email carries. You work with
-// an agent from your email alone, so there's no link into Fount
-// (email-only-agents.md C6). The bytes
-// are built once, when a draft or notice is made, and kept; a send posts
-// exactly them (decision 14). The HTML part Desktop adds
-// isn't built here yet: Cloud's emails are text/plain.
+// A worker email's bytes: the agent's markdown as a plain-text part and as
+// an HTML part rendered from it (mailhtml.go), with citations taken out, and
+// the files the email carries. You work with an agent from your email alone,
+// so there's no link into Fount (email-only-agents.md C6) and nothing to
+// cite: the owner can't open the agent's working files
+// (email-reply-polish.md C3). The bytes are built once, when a draft or
+// notice is made, and kept; a send posts exactly them (decision 14).
 
 const (
 	// maxRecipients is message.rs's MAX_RECIPIENTS.
@@ -49,6 +49,13 @@ type outgoing struct {
 	References []string
 	Text       string
 	Files      []outFile
+	// PlainOnly leaves the HTML part out: the edge takes an invite only as
+	// one text/plain part.
+	PlainOnly bool
+	// AutoReplied marks an email that answers an owner's email
+	// (Auto-Submitted: auto-replied, RFC 3834). The edge adds
+	// auto-generated to the rest.
+	AutoReplied bool
 }
 
 type outFile struct {
@@ -95,7 +102,7 @@ func buildMessage(o outgoing) ([]byte, error) {
 	}
 	var b bytes.Buffer
 	header := func(name, value string) { b.WriteString(name + ": " + value + "\r\n") }
-	header("From", o.From)
+	header("From", fromHeader(o.From))
 	header("To", strings.Join(o.To, ", "))
 	b.WriteString(subjectHeader(o.Subject))
 	header("Date", o.Date.UTC().Format(time.RFC1123Z))
@@ -109,17 +116,23 @@ func buildMessage(o outgoing) ([]byte, error) {
 		}
 		b.WriteString(fold("References", refs))
 	}
+	if o.AutoReplied {
+		header("Auto-Submitted", "auto-replied")
+	}
 	header("MIME-Version", "1.0")
 	text := strings.ReplaceAll(strings.ReplaceAll(o.Text, "\r\n", "\n"), "\r", "\n")
-	if len(o.Files) == 0 {
+	sum := sha256.Sum256([]byte(o.MessageID))
+	alternative := "fount-alt-" + hex.EncodeToString(sum[:12])
+	if o.PlainOnly && len(o.Files) == 0 {
 		writeTextPart(&b, text)
+	} else if len(o.Files) == 0 {
+		writeBodyParts(&b, alternative, text)
 	} else {
-		sum := sha256.Sum256([]byte(o.MessageID))
 		boundary := "fount-" + hex.EncodeToString(sum[:12])
 		header("Content-Type", `multipart/mixed; boundary="`+boundary+`"`)
 		b.WriteString("\r\n")
 		b.WriteString("--" + boundary + "\r\n")
-		writeTextPart(&b, text)
+		writeBodyParts(&b, alternative, text)
 		for _, f := range o.Files {
 			b.WriteString("\r\n--" + boundary + "\r\n")
 			writeFilePart(&b, f)
@@ -130,6 +143,44 @@ func buildMessage(o outgoing) ([]byte, error) {
 		return nil, refusal{code: CodeAttachmentsTooLarge}
 	}
 	return b.Bytes(), nil
+}
+
+// fromHeader is address with the agent's label as its display name: a
+// label.handle@ address's label, each word capitalised (email-reply-polish.md
+// C7). The name is quoted printable ASCII, the one form the edge's From
+// parser takes with a name; an address with no label, or a name outside that
+// form, goes bare.
+func fromHeader(address string) string {
+	local, _, _ := strings.Cut(address, "@")
+	dot := strings.LastIndexByte(local, '.')
+	if dot <= 0 {
+		return address
+	}
+	words := strings.FieldsFunc(local[:dot], func(r rune) bool { return r == '-' || r == '_' })
+	for i, w := range words {
+		words[i] = strings.ToUpper(w[:1]) + w[1:]
+	}
+	name := strings.Join(words, " ")
+	for i := 0; i < len(name); i++ {
+		if c := name[i]; c < 0x20 || c > 0x7e || strings.IndexByte(`"\()<>;:,`, c) >= 0 {
+			return address
+		}
+	}
+	return `"` + name + `" <` + address + ">"
+}
+
+// writeBodyParts is text as multipart/alternative: the markdown as written,
+// then rendered as HTML, which a mail client shows by preference.
+func writeBodyParts(b *bytes.Buffer, boundary, text string) {
+	b.WriteString(`Content-Type: multipart/alternative; boundary="` + boundary + "\"\r\n\r\n")
+	b.WriteString("--" + boundary + "\r\n")
+	writeTextPart(b, text)
+	b.WriteString("\r\n--" + boundary + "\r\n")
+	b.WriteString("Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n")
+	w := quotedprintable.NewWriter(b)
+	w.Write([]byte(strings.ReplaceAll(emailHTML(text), "\n", "\r\n")))
+	w.Close()
+	b.WriteString("\r\n--" + boundary + "--\r\n")
 }
 
 func writeTextPart(b *bytes.Buffer, text string) {
@@ -259,13 +310,11 @@ func replySubject(subject string) string {
 	return "Re: " + subject
 }
 
-// renderBody is the agent's markdown as the email's text: each citation
-// [[path?page=N|alias]] becomes [n] over a Sources list, and the files
-// carried are listed by the names they're sent under, nothing more
-// (email-only-agents.md C10).
+// renderBody is the agent's markdown as the email's text, with its
+// citations taken out, and the files carried listed by the names they're
+// sent under, nothing more (email-only-agents.md C10).
 func renderBody(markdown string, attached []string) string {
-	text, sources := markCitations(markdown)
-	sections := []string{strings.TrimRight(text, " \t\n")}
+	sections := []string{strings.TrimRight(stripCitations(markdown), " \t\n")}
 	if len(attached) > 0 {
 		lines := []string{"Attached"}
 		for _, name := range attached {
@@ -273,22 +322,15 @@ func renderBody(markdown string, attached []string) string {
 		}
 		sections = append(sections, strings.Join(lines, "\n"))
 	}
-	if len(sources) > 0 {
-		lines := []string{"Sources"}
-		for i, s := range sources {
-			lines = append(lines, fmt.Sprintf("[%d] %s", i+1, s))
-		}
-		sections = append(sections, strings.Join(lines, "\n"))
-	}
 	return strings.Join(sections, "\n\n") + "\n"
 }
 
-// markCitations numbers each citation by first appearance; one source cited
-// twice keeps its number. Embeds (![[…]]) and citations with no path stay
-// as written. Unlike body.rs it doesn't skip code spans.
-func markCitations(markdown string) (string, []string) {
+// stripCitations takes each citation [[path?query]] out of markdown, with
+// the space before it when nothing but punctuation follows; one with an
+// alias, [[path|alias]], becomes its alias. Embeds (![[…]]) go too. One with
+// no file name stays as written. It doesn't skip code spans.
+func stripCitations(markdown string) string {
 	markdown = strings.NewReplacer("【【", "[[", "】】", "]]").Replace(markdown)
-	var keys, sources []string
 	var out strings.Builder
 	i := 0
 	for {
@@ -297,95 +339,38 @@ func markCitations(markdown string) (string, []string) {
 			break
 		}
 		start := i + found
-		out.WriteString(markdown[i:start])
 		end := strings.Index(markdown[start+2:], "]]")
-		if end < 0 || strings.HasSuffix(markdown[:start], "!") || strings.Contains(markdown[start+2:start+2+end], "\n") {
-			out.WriteString("[[")
+		if end < 0 || strings.Contains(markdown[start+2:start+2+end], "\n") {
+			out.WriteString(markdown[i : start+2])
 			i = start + 2
 			continue
 		}
 		end += start + 2
 		content := strings.TrimSpace(markdown[start+2 : end])
-		label, ok := sourceLabel(content)
-		if !ok {
-			out.WriteString(markdown[start : end+2])
+		reference, alias, _ := strings.Cut(content, "|")
+		p, _, _ := strings.Cut(reference, "?")
+		p = strings.TrimRight(strings.TrimSpace(p), "/")
+		if strings.TrimSpace(p[strings.LastIndexByte(p, '/')+1:]) == "" {
+			out.WriteString(markdown[i : end+2])
 			i = end + 2
 			continue
 		}
-		key := content
-		if k, _, found := strings.Cut(content, "|"); found {
-			key = strings.TrimSpace(k)
+		before := strings.TrimSuffix(markdown[i:start], "!")
+		embed := len(before) < start-i
+		alias = strings.TrimSpace(alias)
+		if alias != "" && !embed {
+			out.WriteString(before + alias)
+		} else {
+			next, _ := utf8.DecodeRuneInString(markdown[end+2:])
+			if next == utf8.RuneError || unicode.IsSpace(next) || unicode.IsPunct(next) {
+				before = strings.TrimRight(before, " \t")
+			}
+			out.WriteString(before)
 		}
-		n := slices.Index(keys, key) + 1
-		if n == 0 {
-			keys, sources = append(keys, key), append(sources, label)
-			n = len(keys)
-		}
-		fmt.Fprintf(&out, "[%d]", n)
 		i = end + 2
 	}
 	out.WriteString(markdown[i:])
-	return out.String(), sources
-}
-
-// sourceLabel is body.rs's source_label: "Q3 report (q3.pdf), page 4".
-func sourceLabel(content string) (string, bool) {
-	reference, alias := content, ""
-	if r, a, ok := cutLast(content, "|"); ok {
-		reference, alias = r, strings.TrimSpace(a)
-	}
-	p, query, _ := strings.Cut(reference, "?")
-	p = strings.TrimRight(strings.TrimSpace(p), "/")
-	name := strings.TrimSpace(p[strings.LastIndexByte(p, '/')+1:])
-	if name == "" {
-		return "", false
-	}
-	label := name
-	if alias != "" && alias != name {
-		label = alias + " (" + name + ")"
-	}
-	param := func(key string) string {
-		for pair := range strings.SplitSeq(query, "&") {
-			k, v, ok := strings.Cut(pair, "=")
-			if ok && strings.EqualFold(strings.TrimSpace(k), key) && strings.TrimSpace(v) != "" {
-				if d, err := url.QueryUnescape(strings.TrimSpace(v)); err == nil {
-					return d
-				}
-				return strings.TrimSpace(v)
-			}
-		}
-		return ""
-	}
-	if page := param("page"); page != "" && strings.Trim(page, "0123456789") == "" && strings.Trim(page, "0") != "" {
-		label += ", page " + page
-	}
-	if lines := param("lines"); lines != "" {
-		if a, b, ok := strings.Cut(lines, "-"); ok {
-			label += ", lines " + strings.TrimSpace(a) + "–" + strings.TrimSpace(b)
-		} else {
-			label += ", line " + lines
-		}
-	}
-	lower := strings.ToLower(name)
-	spreadsheet := strings.HasSuffix(lower, ".xlsx") || strings.HasSuffix(lower, ".xls") || strings.HasSuffix(lower, ".csv")
-	switch sheet, cell := param("sheet"), param("cell"); {
-	case sheet != "" && cell != "":
-		label += ", " + sheet + "!" + cell
-	case sheet != "":
-		label += ", sheet " + sheet
-	case cell != "" && spreadsheet:
-		label += ", " + cell
-	case cell != "":
-		label += ", cell " + cell
-	}
-	return label, true
-}
-
-func cutLast(s, sep string) (string, string, bool) {
-	if i := strings.LastIndex(s, sep); i >= 0 {
-		return s[:i], s[i+len(sep):], true
-	}
-	return s, "", false
+	return out.String()
 }
 
 // Message-IDs (decision 14) are fm.<26>.<token>@<domain>, the shape the reply
@@ -432,4 +417,11 @@ func angled(id string) string {
 func sha256Hex(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
+}
+
+func cutLast(s, sep string) (string, string, bool) {
+	if i := strings.LastIndex(s, sep); i >= 0 {
+		return s[:i], s[i+len(sep):], true
+	}
+	return s, "", false
 }

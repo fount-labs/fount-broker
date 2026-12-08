@@ -766,7 +766,10 @@ func (c *Coordinator) buildOut(t *Tree, th *threadRecord, mb *Mailbox, r *sendRe
 	r.To, r.Created, r.Updated = to, now, now
 	return buildMessage(outgoing{
 		From: mb.Address, To: to, Subject: subject, Date: now, MessageID: r.MessageID,
-		InReplyTo: inReplyTo, References: refs, Text: text, Files: files,
+		InReplyTo: inReplyTo, References: refs, Text: text, Files: files, PlainOnly: r.Kind == sendKindInvite,
+		// Every email on a thread answers an owner's: a reply, a question, a
+		// failure or timeout notice.
+		AutoReplied: th != nil,
 	})
 }
 

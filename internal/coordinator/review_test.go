@@ -83,7 +83,7 @@ func TestATurnsOutputsAreReviewWithoutAReply(t *testing.T) {
 
 func TestRenderBodyListsOutputNamesAndNoLink(t *testing.T) {
 	got := renderBody("See [[files/q3.pdf?page=4]].\n", []string{"Q3 report v2.xlsx", "notes.md"})
-	want := "See [1].\n\nAttached\n- Q3 report v2.xlsx\n- notes.md\n\nSources\n[1] q3.pdf, page 4\n"
+	want := "See.\n\nAttached\n- Q3 report v2.xlsx\n- notes.md\n"
 	if got != want {
 		t.Fatalf("body\n%q\nwant\n%q", got, want)
 	}
