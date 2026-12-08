@@ -341,7 +341,7 @@ func TestAJobsAnswerBecomesAReplyWithItsBytes(t *testing.T) {
 		return err
 	})
 	text := string(raw)
-	for _, want := range []string{"Message-ID: " + d.MessageID, "Subject: Re: Q3 close", "See [1].", "[1] the Q3 statement (q3.pdf), page 4"} {
+	for _, want := range []string{"Message-ID: " + d.MessageID, "Subject: Re: Q3 close", "See the Q3 statement.", "Content-Type: text/html"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the bytes lack %q:\n%s", want, text)
 		}
