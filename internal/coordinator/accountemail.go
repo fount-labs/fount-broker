@@ -24,7 +24,7 @@ type AccountEmail struct {
 // owners that may change. An empty email changes nothing: a credential
 // without the claim says nothing about the address.
 func (c *Coordinator) noteVerifiedEmail(account, email string) {
-	email = strings.ToLower(strings.TrimSpace(email))
+	email = mailboxAddress(strings.ToLower(strings.TrimSpace(email)))
 	if account == "" || email == "" || !isEmail(email) {
 		return
 	}
@@ -55,6 +55,23 @@ func (c *Coordinator) noteVerifiedEmail(account, email string) {
 			c.mail.kick(id)
 		}
 	}
+}
+
+// mailboxAddress is the address Gmail sends from for email: a Gmail
+// address without its +tag. Gmail delivers every +tag to the one mailbox but
+// sends only from the base address, so an owner who signed in with
+// dana+fount@gmail.com could never email the agent as that address, and
+// proving the tagged address proves the mailbox. Other domains are left
+// alone: what a tag means there is up to the provider.
+func mailboxAddress(email string) string {
+	local, domain, ok := strings.Cut(email, "@")
+	if !ok || (domain != "gmail.com" && domain != "googlemail.com") {
+		return email
+	}
+	if base, _, tagged := strings.Cut(local, "+"); tagged && base != "" {
+		return base + "@" + domain
+	}
+	return email
 }
 
 // verifiedEmail is the verified email account last connected with, or
