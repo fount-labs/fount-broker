@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/fount-labs/fount-broker/internal/jobwire"
 )
@@ -154,6 +155,38 @@ func TestAnEmailedAnswerResumesTheSessionAndTheFirstWins(t *testing.T) {
 	}
 	if r.count() != 2 {
 		t.Errorf("%d jobs ran, want the question's and one resume", r.count())
+	}
+}
+
+// An emailed answer is the owner's words when intake split them out, and the
+// whole email otherwise, cut to fit; attachments are pointed to.
+func TestAnEmailedAnswerIsTheReplyUnparsed(t *testing.T) {
+	md := []byte("May, and the restated figures.\n\n> Which month?")
+	folder := "threads/t_1/2026-12-08-e_9"
+	if got := emailAnswer(IntakeSpec{Instruction: "May.", InstructionSource: "owner"}, md, folder); got != "May." {
+		t.Errorf("a certain split: %q", got)
+	}
+	if got := emailAnswer(IntakeSpec{Instruction: "The owner replied on this thread.", InstructionSource: "fount"}, md, folder); got != string(md) {
+		t.Errorf("an unsure split: %q", got)
+	}
+	withFile := IntakeSpec{Instruction: "Here it is.", InstructionSource: "owner", Attachments: []IntakeAttachment{{Path: "attachments/a.pdf"}}}
+	if got := emailAnswer(withFile, md, folder); got != "Here it is.\n\n(Their email and its attachments are in `"+folder+"/`.)" {
+		t.Errorf("with an attachment: %q", got)
+	}
+	long := emailAnswer(IntakeSpec{InstructionSource: "fount"}, []byte(strings.Repeat("é<\"", maxEmailAnswer)), folder)
+	if !strings.HasSuffix(long, "[Cut here. The rest is in `"+folder+"/message.md`.]") || !utf8.ValidString(long) {
+		t.Fatalf("a long email isn't cut cleanly: ...%q", long[len(long)-80:])
+	}
+	payload, err := emailAnswerPayload(long)
+	if err != nil || len(payload) > maxResumeAnswer {
+		t.Fatalf("the payload is %d bytes, over %d: %v", len(payload), maxResumeAnswer, err)
+	}
+	var back struct {
+		Answers map[string]string `json:"answers"`
+		Reply   string            `json:"reply"`
+	}
+	if err := json.Unmarshal(payload, &back); err != nil || back.Reply != long || back.Answers == nil || len(back.Answers) != 0 {
+		t.Fatalf("the payload %s: %v", payload[:80], err)
 	}
 }
 

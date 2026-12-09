@@ -1,12 +1,14 @@
 package coordinator
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // A question is a saved wait (m4-cloud-runners.md §5.4): its job saved the
@@ -33,7 +35,7 @@ const (
 )
 
 // maxResumeAnswer bounds a resume's answer: a form answer is held to
-// maxNoteText, and an emailed one is its turn's instruction and a line.
+// maxNoteText, and an emailed one to maxEmailAnswer.
 const maxResumeAnswer = 2 * maxNoteText
 
 // questionAnswer is who settled a question, how and when: Desktop's Answer,
@@ -128,8 +130,8 @@ func (c *Coordinator) resumeJob(th *threadRecord, q *threadEntry, payload json.R
 // answerByMail is the hook for an answer by email (§5.4), for the mail path
 // to call while it places a requester's reply on th: one carrying a valid
 // reply token for th, from sender, a participant, that would otherwise start
-// a turn (verdictThreadReply). text is the turn's instruction for the reply,
-// naming the email's folder, as Desktop's answer_by_email words it.
+// a turn (verdictThreadReply). reply is the email as the answer, emailAnswer's
+// text.
 //
 // If th's job is waiting on an open question asked of sender (or of no one
 // in particular, on a thread from before), the reply answers it: the
@@ -138,7 +140,7 @@ func (c *Coordinator) resumeJob(th *threadRecord, q *threadEntry, payload json.R
 // the mail path queues a reply's turn (owe, then settle names it on th).
 // Otherwise, as when someone answered first, another owner replied, or with
 // no model settings, it returns nil and changes nothing: the reply is a reply, not an answer.
-func (c *Coordinator) answerByMail(th *threadRecord, sender, text, jobID string, rev uint64, now time.Time) (*JobSpec, error) {
+func (c *Coordinator) answerByMail(th *threadRecord, sender, reply, jobID string, rev uint64, now time.Time) (*JobSpec, error) {
 	sender = strings.ToLower(strings.TrimSpace(sender))
 	if !th.hasParticipant(sender) {
 		return nil, nil
@@ -147,11 +149,11 @@ func (c *Coordinator) answerByMail(th *threadRecord, sender, text, jobID string,
 	if q == nil || q.AskedOf != "" && !strings.EqualFold(sender, q.AskedOf) {
 		return nil, nil
 	}
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return nil, errors.New("an answer by email needs its instruction")
+	reply = strings.TrimSpace(reply)
+	if reply == "" {
+		return nil, errors.New("an answer by email needs its text")
 	}
-	payload, err := json.Marshal(map[string]any{"answers": map[string]string{"0": text}})
+	payload, err := emailAnswerPayload(reply)
 	if err != nil {
 		return nil, err
 	}
@@ -165,6 +167,45 @@ func (c *Coordinator) answerByMail(th *threadRecord, sender, text, jobID string,
 	q.State, q.Rev = questionAnswered, rev
 	q.Answer = &questionAnswer{Requester: sender, Via: viaEmail, At: now, JobID: jobID}
 	return &spec, nil
+}
+
+// maxEmailAnswer bounds an emailed answer's text, so its payload, escaped,
+// stays within maxResumeAnswer.
+const maxEmailAnswer = 16 << 10
+
+// emailAnswer is an owner's reply as the answer to a question, unparsed: their
+// words when intake split them from the quote for certain, and otherwise the
+// whole message.md, cut at maxEmailAnswer. folder is the email's folder in
+// the worker root, named when the model has more to read there.
+func emailAnswer(spec IntakeSpec, messageMD []byte, folder string) string {
+	text := spec.Instruction
+	if spec.InstructionSource != "owner" {
+		text = string(messageMD)
+	}
+	text = strings.TrimSpace(text)
+	if len(text) > maxEmailAnswer {
+		end := maxEmailAnswer
+		for end > 0 && !utf8.RuneStart(text[end]) {
+			end--
+		}
+		text = text[:end] + "\n\n[Cut here. The rest is in `" + folder + "/message.md`.]"
+	}
+	if len(spec.Attachments) > 0 {
+		text += "\n\n(Their email and its attachments are in `" + folder + "/`.)"
+	}
+	return text
+}
+
+// emailAnswerPayload is the resume's answer for an emailed reply: no form
+// answers, and the reply whole, which the agent's ask returns as it is.
+func emailAnswerPayload(reply string) (json.RawMessage, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(map[string]any{"answers": map[string]string{}, "reply": reply}); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSpace(b.Bytes()), nil
 }
 
 // waitingQuestion is th's open question whose job ended waiting on it, with

@@ -846,7 +846,7 @@ func TestAnEmailedAnswerResumesTheWaitingJob(t *testing.T) {
 		t.Fatalf("%d agent jobs, resumes %+v", len(resumes), resumes)
 	}
 	rs := resumes[1]
-	if rs == nil || rs.WaitID != "call_7" || !strings.Contains(string(rs.Answer), "They answered by email") || prompts[1] != "" || messages[1] != "" {
+	if rs == nil || rs.WaitID != "call_7" || !strings.Contains(string(rs.Answer), `"answers":{},"reply":`) || prompts[1] != "" || messages[1] != "" {
 		t.Fatalf("the reply ran as a fresh turn: resume %+v, prompt %q, message %q", rs, prompts[1], messages[1])
 	}
 	th, _ = r.c.thread(anyDevice, w.ID, th.ID)

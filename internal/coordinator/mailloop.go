@@ -892,10 +892,10 @@ func (c *Coordinator) place(t *Tree, workerID string, mb *Mailbox, s *MailSettin
 	rev := th.Revision + 1
 	if spec != nil && verdict == verdictThreadReply {
 		// Answer by email (question.go): a reply to th's waiting question
-		// resumes its job with the email as the answer, worded as Desktop's
-		// reply_arrived words it, instead of starting a turn of its own.
-		text := strings.TrimSpace(spec.Instruction + "\n\n(They answered by email: `" + spec.Message + "/`.)")
-		answer, err := c.answerByMail(th, sender, text, mailJobID(msg.ID), rev, now)
+		// resumes its job with the email as the answer, instead of starting a
+		// turn of its own.
+		reply := emailAnswer(in.r.Spec, in.r.Files["message.md"], spec.Message)
+		answer, err := c.answerByMail(th, sender, reply, mailJobID(msg.ID), rev, now)
 		if err != nil {
 			return act, err
 		}
