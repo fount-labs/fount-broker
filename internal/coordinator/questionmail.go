@@ -98,16 +98,14 @@ func (c *Coordinator) emailQuestion(t *Tree, th *threadRecord, mb *Mailbox, rs *
 }
 
 // questionText is a question email's body: the agent's question and its
-// detail, and how to answer.
+// detail. It comes from the agent on the requester's thread, so it says
+// nothing more.
 func questionText(q *threadEntry) string {
-	var b strings.Builder
-	b.WriteString("The email agent working on your request has a question:\n\n")
-	b.WriteString(strings.TrimSpace(q.Text) + "\n")
+	text := strings.TrimSpace(q.Text) + "\n"
 	if detail := strings.TrimSpace(q.Detail); detail != "" {
-		b.WriteString("\n" + detail + "\n")
+		text += "\n" + detail + "\n"
 	}
-	b.WriteString("\nReply to this email to answer. Your answer goes back to the email agent.\n")
-	return b.String()
+	return text
 }
 
 // newestMailFrom is the newest email on th from address, signed by its

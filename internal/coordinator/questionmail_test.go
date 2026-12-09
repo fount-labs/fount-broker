@@ -21,7 +21,7 @@ func (f *fakeSendEdge) questionsTo(address string) []string {
 		if err != nil || !strings.Contains(m.Header.Get("To"), address) {
 			continue
 		}
-		if body := decodedBody(f.t, m); strings.Contains(body, "has a question") {
+		if body := decodedBody(f.t, m); strings.Contains(body, "Which month?") {
 			out = append(out, id)
 		}
 	}
@@ -73,7 +73,7 @@ func TestAQuestionIsEmailedToTheRequester(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := decodedBody(t, m)
-	for _, want := range []string{"Which month?", "April: The statement's month", "Reply to this email to answer."} {
+	for _, want := range []string{"Which month?", "April: The statement's month"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("the question email lacks %q:\n%s", want, body)
 		}
