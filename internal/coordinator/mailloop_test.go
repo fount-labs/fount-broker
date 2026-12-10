@@ -170,6 +170,8 @@ type email struct {
 	unsigned   bool
 	bounce     bool // no envelope sender
 	receivedAt time.Time
+	// edit changes the edge's check before it is sealed.
+	edit func(check map[string]any)
 }
 
 // register tells the edge mb's address key, as making the mailbox did.
@@ -211,14 +213,18 @@ func (f *fakeMailEdge) deliver(mb Mailbox, e email) string {
 		sig["domain"], sig["aligned"] = e.signer, false
 		aligned = false
 	}
-	check, _ := json.Marshal(map[string]any{
+	checkMap := map[string]any{
 		"v": 1, "checked_by": "edge",
 		"from":    map[string]any{"address": e.from, "domain": domain, "name": "Dana"},
 		"dkim":    dkim,
 		"aligned": aligned, "recipient_signed": aligned, "date_skew_seconds": -30,
 		"headers":    map[string]any{"to": []string{e.to}, "cc": e.cc, "subject": e.subject, "in_reply_to": e.inReplyTo, "references": e.references, "message_id": e.messageID},
 		"raw_sha256": hex.EncodeToString(sum[:]),
-	})
+	}
+	if e.edit != nil {
+		e.edit(checkMap)
+	}
+	check, _ := json.Marshal(checkMap)
 	at := e.receivedAt
 	if at.IsZero() {
 		at = time.Now()
@@ -781,10 +787,10 @@ func TestAStrangersEmailIsDroppedUnread(t *testing.T) {
 // sender, so the reply goes to both; anyone else on it doesn't.
 func TestCopiedOwnersJoinTheThread(t *testing.T) {
 	check := &mail.EdgeCheck{Headers: mail.EdgeCheckHeaders{To: []string{"ap@fountbox.com", "Sam@Example.com"}, Cc: []string{"lee@client.example", "sam@example.com"}}}
-	if got := copiedOwners(check, []string{"dana@example.com", "sam@example.com"}); !slices.Equal(got, []string{"sam@example.com"}) {
+	if got := copiedOwners(check, []string{"dana@example.com", "sam@example.com"}, false); !slices.Equal(got, []string{"sam@example.com"}) {
 		t.Fatalf("copied owners %v", got)
 	}
-	if copiedOwners(nil, []string{"sam@example.com"}) != nil {
+	if copiedOwners(nil, []string{"sam@example.com"}, false) != nil {
 		t.Fatal("no check, no copied owners")
 	}
 }

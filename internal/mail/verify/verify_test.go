@@ -220,6 +220,35 @@ func TestWeakSignaturesArentAligned(t *testing.T) {
 	}
 }
 
+// Microsoft 365 leaves To unsigned and Proton leaves MIME-Version,
+// Content-Type and the thread fields unsigned: neither Covers, both sign the
+// sender's identity, and Unsigned names exactly what they left out, as the
+// edge's check does.
+func TestIdentityAndUnsignedFields(t *testing.T) {
+	z := newZone()
+	ed := edKey(t, z, "s1", "")
+	mime := "MIME-Version: 1.0\r\nContent-Type: text/plain\r\n"
+	for name, c := range map[string]struct {
+		keys     []string
+		identity bool
+		unsigned string
+	}{
+		"gmail":     {[]string{"From", "To", "Subject", "Date", "Message-ID", "In-Reply-To", "References", "MIME-Version", "Content-Type"}, true, ""},
+		"microsoft": {[]string{"From", "Subject", "Date", "Message-ID", "In-Reply-To", "References", "MIME-Version", "Content-Type"}, true, "to"},
+		"proton":    {[]string{"From", "To", "Subject", "Date", "Message-ID"}, true, "in-reply-to,references,content-type,mime-version"},
+		"no date":   {[]string{"From", "To", "Subject", "Message-ID", "In-Reply-To", "References", "MIME-Version", "Content-Type"}, false, "date"},
+	} {
+		s := check(t, z, sign(t, message(mime), dkim.SignOptions{Signer: ed, HeaderKeys: c.keys})).DKIM[0]
+		if s.Identity != c.identity || strings.Join(s.Unsigned, ",") != c.unsigned || s.Covers != (c.unsigned == "") {
+			t.Errorf("%s: %+v", name, s)
+		}
+	}
+	noID := strings.Replace(message(mime), "Message-ID: <a1@example.com>\r\n", "", 1)
+	if s := check(t, z, sign(t, noID, dkim.SignOptions{Signer: ed, HeaderKeys: []string{"From", "Subject", "Date"}})).DKIM[0]; strings.Join(s.Unsigned, ",") != "to,in-reply-to,references,content-type,mime-version" {
+		t.Errorf("no Message-ID isn't unsigned: %+v", s.Unsigned)
+	}
+}
+
 func TestOversigningStopsAnAddedField(t *testing.T) {
 	z := newZone()
 	ed := edKey(t, z, "s1", "")

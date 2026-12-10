@@ -54,6 +54,10 @@ type State struct {
 	// only an owner it has proved, and refuses a whole message with one it
 	// hasn't, so the coordinator mails no one else (owners.go).
 	ProvedOwners map[string]map[string]time.Time `json:"provedOwners,omitempty"`
+	// LicenseSigners are, by license, the DKIM signature hashes its workers'
+	// mail carried, and where each first arrived, for two days
+	// (licensesigners.go).
+	LicenseSigners map[string]map[string]licenseSigner `json:"licenseSigners,omitempty"`
 	// Saves counts the saves of this state, so a volume behind the newest
 	// backup of it is seen at boot (countedtree.go).
 	Saves uint64 `json:"saves,omitempty"`

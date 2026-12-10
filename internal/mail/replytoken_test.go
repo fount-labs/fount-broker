@@ -141,15 +141,21 @@ func TestReplyTokenHeaders(t *testing.T) {
 	flipped := []byte(a)
 	flipped[15] = map[bool]byte{true: 'b', false: 'a'}[flipped[15] == 'a']
 	old := "<fm." + strings.Repeat("0", replyIDRandomLen) + "@fountbox.com>"
-	unsigned := func(field string) *EdgeCheck {
-		c := signedCheck(replyID(a), replyID(a))
-		c.DKIM[0].Unsigned = []string{field}
+	unsigned := func(inReplyTo, references string, fields ...string) *EdgeCheck {
+		c := signedCheck(inReplyTo, references)
+		c.DKIM[0].Unsigned = fields
 		return c
 	}
 	unaligned := signedCheck(replyID(a), replyID(a))
 	unaligned.Aligned, unaligned.DKIM[0].Aligned = false, false
 	otherSigner := signedCheck(replyID(a), "")
-	otherSigner.DKIM = []EdgeSignature{{Result: "pass", Aligned: true, Unsigned: []string{"references"}}, {Result: "pass"}}
+	otherSigner.DKIM = []EdgeSignature{{Result: "pass", Aligned: true, Unsigned: []string{"in-reply-to"}}, {Result: "pass", Aligned: true}}
+	identity := signedCheck(replyID(b), replyID(a))
+	identity.Aligned, identity.From.Domain = false, "example.com"
+	identity.DKIM = []EdgeSignature{{Domain: "example.com", Result: "pass", Identity: true, Unsigned: []string{"to", "in-reply-to"}}}
+	otherDomain := signedCheck(replyID(a), "")
+	otherDomain.Aligned, otherDomain.From.Domain = false, "example.com"
+	otherDomain.DKIM = []EdgeSignature{{Domain: "example.net", Result: "pass", Identity: true}}
 	handleA, handleB := &ReplyToken{Handle: "aaaaaaaaaa"}, &ReplyToken{Handle: "bbbbbbbbbb"}
 	for _, c := range []struct {
 		name  string
@@ -165,10 +171,13 @@ func TestReplyTokenHeaders(t *testing.T) {
 		{"two handles, In-Reply-To over References", signedCheck(replyID(a), replyID(b)), handleA},
 		{"two handles, the last References one", signedCheck("<x@example.com>", replyID(b)+"\r\n "+replyID(a)), handleA},
 		{"a failure then a pass", signedCheck(replyID(other), replyID(a)), handleA},
-		{"unsigned In-Reply-To", unsigned("in-reply-to"), nil},
-		{"unsigned References", unsigned("references"), nil},
+		{"unsigned In-Reply-To, signed References", unsigned(replyID(b), replyID(a), "in-reply-to"), handleA},
+		{"unsigned References, signed In-Reply-To", unsigned(replyID(a), replyID(b), "references"), handleA},
+		{"both unsigned", unsigned(replyID(a), replyID(a), "in-reply-to", "references"), nil},
 		{"not aligned", unaligned, nil},
-		{"no signature covers both", otherSigner, nil},
+		{"the first aligned signature counts", otherSigner, nil},
+		{"identity with the From domain", identity, handleA},
+		{"identity with another domain", otherDomain, nil},
 		{"wrong key", signedCheck(replyID(other), ""), &ReplyToken{Error: replyTokenMismatch}},
 		{"flipped mac", signedCheck("", replyID(string(flipped))), &ReplyToken{Error: replyTokenMismatch}},
 		{"first failure", signedCheck(replyID(a[:15]), replyID(other)), &ReplyToken{Error: replyTokenMalformed}},
@@ -179,7 +188,7 @@ func TestReplyTokenHeaders(t *testing.T) {
 		{"no check", nil, nil},
 	} {
 		got := CheckReplyTokenHeaders(k, c.check, "fountbox.com")
-		if (got == nil) != (c.want == nil) || got != nil && *got != *c.want {
+		if (got == nil) != (c.want == nil) || got != nil && (got.Handle != c.want.Handle || got.Error != c.want.Error) {
 			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
 		}
 	}
@@ -218,9 +227,9 @@ func TestGetReadsReplyTokenFromHeaders(t *testing.T) {
 		name, recipient, inReplyTo string
 		want                       ReplyToken
 	}{
-		{"headers", "worker@fountbox.com", replyID(b), ReplyToken{Handle: "bbbbbbbbbb"}},
+		{"headers", "worker@fountbox.com", replyID(b), ReplyToken{Handle: "bbbbbbbbbb", Header: "in-reply-to"}},
 		{"the +tag wins", "worker+" + a + "@fountbox.com", replyID(b), ReplyToken{Handle: "aaaaaaaaaa"}},
-		{"headers over a bad +tag", "worker+nottoken@fountbox.com", replyID(b), ReplyToken{Handle: "bbbbbbbbbb"}},
+		{"headers over a bad +tag", "worker+nottoken@fountbox.com", replyID(b), ReplyToken{Handle: "bbbbbbbbbb", Header: "in-reply-to"}},
 		{"a bad +tag over bad headers", "worker+nottoken@fountbox.com", replyID(a[:15]), ReplyToken{Error: replyTokenMalformed}},
 	} {
 		t.Run(c.name, func(t *testing.T) {

@@ -632,7 +632,7 @@ func asMail(msg *mail.Message) *Mail {
 // waits.
 func (c *Coordinator) intakeMail(ctx context.Context, workerID string, msg *mail.Message) (intook, error) {
 	var req IntakeRequest
-	if tok := msg.ReplyToken; tok != nil && tok.Handle != "" {
+	if tok := threadToken(msg); tok != nil && tok.Handle != "" {
 		req.ReplyHandle = tok.Handle
 		sender := ""
 		if check := checkOf(msg); check != nil {
@@ -733,6 +733,27 @@ func senderOf(msg *mail.Message) (string, string) {
 	return check.From.Name, strings.ToLower(strings.TrimSpace(check.From.Address))
 }
 
+// dropped is whether field, one of cc, reply-to, in-reply-to and references,
+// is treated as absent: the signature that counts for d leaves it unsigned,
+// so anyone could have written it (fount sender-rules.md rule 4).
+func dropped(d decide.Decision, field string) bool {
+	return slices.Contains(d.Unsigned, field)
+}
+
+// threadToken is the message's reply token, unless it came from an
+// In-Reply-To or References the signature that counts leaves unsigned: then
+// the email starts a new thread.
+func threadToken(msg *mail.Message) *mail.ReplyToken {
+	tok := msg.ReplyToken
+	if tok == nil || tok.Header == "" {
+		return tok
+	}
+	if unsigned, ok := decide.Unsigned(msg.SenderCheck, ""); !ok || slices.Contains(unsigned, tok.Header) {
+		return nil
+	}
+	return tok
+}
+
 // checkOf is the edge's check, or nil when there's none to read.
 func checkOf(msg *mail.Message) *mail.EdgeCheck {
 	if msg.SenderCheckError != "" || len(msg.SenderCheck) == 0 {
@@ -768,13 +789,19 @@ func (c *Coordinator) place(t *Tree, workerID string, mb *Mailbox, s *MailSettin
 		sender = strings.ToLower(strings.TrimSpace(check.From.Address))
 	}
 	r := received(msg)
+	var hashes []string
 	for hash, id := range decide.FirstSigners([]decide.Received{r}) {
+		hashes = append(hashes, hash)
 		if _, seen := l.Signers[hash]; !seen {
 			l.Signers[hash] = id
 		}
 	}
+	elsewhere, err := c.claimSigners(workerID, hashes, now)
+	if err != nil {
+		return actedMail{}, err
+	}
 	owners := c.ownersOf(workerID, mb.Address)
-	worker := decide.Worker{Address: mb.Address}
+	worker := decide.Worker{Address: mb.Address, SeenElsewhere: func(hash string) bool { return elsewhere[hash] }}
 	for _, o := range owners {
 		worker.Owners = append(worker.Owners, decide.Owner{Address: o})
 	}
@@ -808,7 +835,7 @@ func (c *Coordinator) place(t *Tree, workerID string, mb *Mailbox, s *MailSettin
 
 	var th *threadRecord
 	verdict, reason := string(d.Verdict), d.Reason
-	if tok := msg.ReplyToken; tok != nil && tok.Handle != "" {
+	if tok := threadToken(msg); tok != nil && tok.Handle != "" {
 		h, err := loadHandles(t)
 		if err != nil {
 			return act, err
@@ -844,7 +871,7 @@ func (c *Coordinator) place(t *Tree, workerID string, mb *Mailbox, s *MailSettin
 	}
 	// The sender joins the thread, and so does every other owner the email
 	// was to or copied to, so the reply goes to each of them (C3).
-	for _, a := range append([]string{sender}, copiedOwners(check, owners)...) {
+	for _, a := range append([]string{sender}, copiedOwners(check, owners, dropped(d, "cc"))...) {
 		if a != "" && isOwner(owners, a) && !th.hasParticipant(a) {
 			th.Participants = append(th.Participants, a)
 		}
@@ -864,6 +891,12 @@ func (c *Coordinator) place(t *Tree, workerID string, mb *Mailbox, s *MailSettin
 	if check != nil {
 		h := check.Headers
 		entry.SenderName, entry.MessageID, entry.InReplyTo, entry.References, entry.Subject = check.From.Name, angled(h.MessageID), h.InReplyTo, h.References, h.Subject
+		if dropped(d, "in-reply-to") {
+			entry.InReplyTo = ""
+		}
+		if dropped(d, "references") {
+			entry.References = ""
+		}
 	}
 	var spec *JobSpec
 	notRun := ""
@@ -936,13 +969,18 @@ func (c *Coordinator) place(t *Tree, workerID string, mb *Mailbox, s *MailSettin
 	return act, nil
 }
 
-// copiedOwners are the owners among an email's signed To and Cc.
-func copiedOwners(check *mail.EdgeCheck, owners []string) []string {
+// copiedOwners are the owners among an email's To and Cc, without the Cc
+// when dropCc.
+func copiedOwners(check *mail.EdgeCheck, owners []string, dropCc bool) []string {
 	if check == nil {
 		return nil
 	}
+	cc := check.Headers.Cc
+	if dropCc {
+		cc = nil
+	}
 	var out []string
-	for _, a := range slices.Concat(check.Headers.To, check.Headers.Cc) {
+	for _, a := range slices.Concat(check.Headers.To, cc) {
 		a = strings.ToLower(strings.TrimSpace(a))
 		if isOwner(owners, a) && !slices.Contains(out, a) {
 			out = append(out, a)

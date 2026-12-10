@@ -47,6 +47,10 @@ var replyB32 = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPaddin
 type ReplyToken struct {
 	Handle string `json:"handle,omitempty"`
 	Error  string `json:"error,omitempty"`
+	// Header is the field the token came from, "in-reply-to" or
+	// "references", or empty for the recipient's +tag. The coordinator drops a
+	// token from a field the signature that counts leaves unsigned.
+	Header string `json:"-"`
 }
 
 const (
@@ -126,21 +130,30 @@ func checkToken(k *Keys, tag string) *ReplyToken {
 const replyIDRandomLen = 26
 
 // CheckReplyTokenHeaders reads the tokens in the Message-IDs a reply answers:
-// the In-Reply-To and References the sender check read. It uses them only when
-// an aligned signature covers both, since a header anyone could have typed
-// proves nothing. domain is the mail domain, from the envelope recipient.
+// the In-Reply-To and References the sender check read. It uses each only when
+// the signature that counts (threadSigner) signs it, since a header anyone
+// could have typed proves nothing. domain is the mail domain, from the
+// envelope recipient.
 //
 // When the passing tokens name several threads, the parent's wins: an
 // In-Reply-To token, else the last References one. It returns nil when there
 // are no token IDs, and the first failure when none pass. IDs without a token,
 // fm.<26>@<domain> from before tokens moved there, aren't token IDs.
 func CheckReplyTokenHeaders(k *Keys, check *EdgeCheck, domain string) *ReplyToken {
-	if check == nil || !threadHeadersSigned(check) {
+	if check == nil {
+		return nil
+	}
+	sig := threadSigner(check)
+	if sig == nil {
 		return nil
 	}
 	var first *ReplyToken
 	var parent, last string
+	fields := []string{"in-reply-to", "references"}
 	for i, value := range []string{check.Headers.InReplyTo, check.Headers.References} {
+		if slices.Contains(sig.Unsigned, fields[i]) {
+			continue
+		}
 		for _, id := range msgIDs(value) {
 			tag, ok := replyIDToken(id, domain)
 			if !ok {
@@ -151,6 +164,7 @@ func CheckReplyTokenHeaders(k *Keys, check *EdgeCheck, domain string) *ReplyToke
 			case t.Handle == "":
 				if first == nil {
 					first = t
+					first.Header = fields[i]
 				}
 			case i == 0:
 				parent = t.Handle
@@ -161,25 +175,27 @@ func CheckReplyTokenHeaders(k *Keys, check *EdgeCheck, domain string) *ReplyToke
 	}
 	switch {
 	case parent != "":
-		return &ReplyToken{Handle: parent}
+		return &ReplyToken{Handle: parent, Header: "in-reply-to"}
 	case last != "":
-		return &ReplyToken{Handle: last}
+		return &ReplyToken{Handle: last, Header: "references"}
 	}
 	return first
 }
 
-// threadHeadersSigned is true when an aligned signature leaves neither
-// In-Reply-To nor References unsigned.
-func threadHeadersSigned(c *EdgeCheck) bool {
-	if !c.Aligned {
-		return false
-	}
-	for _, s := range c.DKIM {
-		if s.Aligned && !slices.Contains(s.Unsigned, "in-reply-to") && !slices.Contains(s.Unsigned, "references") {
-			return true
+// threadSigner is the signature that counts for threading: the first passing
+// one that is Aligned, or signs the sender's identity with the From domain's
+// d= (the edge's Identity, for mail whose To isn't signed). Its Unsigned says
+// which of In-Reply-To and References may be read. Nil when there's none.
+func threadSigner(c *EdgeCheck) *EdgeSignature {
+	for i, s := range c.DKIM {
+		if s.Result != "pass" {
+			continue
+		}
+		if s.Aligned || s.Identity && c.From.Domain != "" && strings.EqualFold(s.Domain, c.From.Domain) {
+			return &c.DKIM[i]
 		}
 	}
-	return false
+	return nil
 }
 
 // msgIDs are the ids in a msg-id list: what's inside each <…>, or the pieces

@@ -43,9 +43,12 @@ type EdgeSignature struct {
 	BodyLength bool     `json:"body_length"`
 	Testing    bool     `json:"testing"`
 	Covers     bool     `json:"covers"`
-	Unsigned   []string `json:"unsigned,omitempty"`
-	Hash       string   `json:"hash"`
-	Aligned    bool     `json:"aligned"`
+	// Identity is true when the signature is strong and signs every copy of
+	// From, Date and Subject. Absent in checks from older edges.
+	Identity bool     `json:"identity"`
+	Unsigned []string `json:"unsigned,omitempty"`
+	Hash     string   `json:"hash"`
+	Aligned  bool     `json:"aligned"`
 }
 
 type EdgeCheckHeaders struct {

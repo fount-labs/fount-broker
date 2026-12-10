@@ -25,6 +25,12 @@ const MaxDateAgeSecs = 2 * 24 * 60 * 60
 // How far the signed Date may be ahead of it, for a sender's clock running fast.
 const MaxDateAheadSecs = 60 * 60
 
+// How far the signed Date may be behind received_at when the signature doesn't
+// sign the To or Cc that names the worker (Microsoft 365 never signs To). The
+// signed Message-ID and this short window, with the license-wide replay check,
+// stand in for the signed recipient (fount sender-rules.md).
+const MaxUnsignedRecipientAgeSecs = 6 * 60 * 60
+
 type Verdict string
 
 const (
@@ -42,6 +48,10 @@ type Decision struct {
 	// SignatureHash is the hash of the signature that counts, for the replay
 	// check, or empty.
 	SignatureHash string
+	// Unsigned is what the signature that counts leaves unsigned, as the
+	// edge names fields. Cc, reply-to, in-reply-to and references in it are
+	// treated as absent: no Cc participants, no Reply-To, no threading.
+	Unsigned []string
 }
 
 // Owner is someone whose mail starts the worker's work. DKIMDomain is the d=
@@ -54,6 +64,10 @@ type Owner struct {
 type Worker struct {
 	Address string
 	Owners  []Owner
+	// SeenElsewhere reports whether a signature hash already arrived on
+	// another worker of this worker's license. Mail whose recipient isn't
+	// signed is refused then. Nil is never.
+	SeenElsewhere func(hash string) bool
 }
 
 // Received is one message as the coordinator holds it.
@@ -81,8 +95,9 @@ type check struct {
 	DKIM            []signature `json:"dkim"`
 	DateSkewSeconds *int64      `json:"date_skew_seconds"`
 	Headers         struct {
-		To []string `json:"to"`
-		Cc []string `json:"cc"`
+		To        []string `json:"to"`
+		Cc        []string `json:"cc"`
+		MessageID string   `json:"message_id"`
 	} `json:"headers"`
 }
 
@@ -94,23 +109,30 @@ type signature struct {
 	BodyLength bool   `json:"body_length"`
 	Testing    bool   `json:"testing"`
 	Covers     bool   `json:"covers"`
-	Hash       string `json:"hash"`
-	Aligned    bool   `json:"aligned"`
+	// Identity is the edge's: strong, and every copy of From, Date and
+	// Subject signed. A check from before the edge sent it reads false.
+	Identity bool     `json:"identity"`
+	Unsigned []string `json:"unsigned"`
+	Hash     string   `json:"hash"`
+	Aligned  bool     `json:"aligned"`
 }
 
 // usable is a signature a request may rest on: it passes, its algorithm and
-// key are strong, it has no l= and no t=y key, and it Covers the required
-// fields. It is the edge's Aligned without the From-domain match.
+// key are strong, it has no l= and no t=y key, and it signs the sender's
+// identity. A signature that Covers signs it too, so a check from before
+// Identity reads as strictly as it did.
 func (s signature) usable() bool {
 	strong := s.Algorithm == "ed25519-sha256" || s.Algorithm == "rsa-sha256" && s.KeyBits >= 1024
-	return s.Result == "pass" && s.Hash != "" && strong && !s.BodyLength && !s.Testing && s.Covers
+	return s.Result == "pass" && s.Hash != "" && strong && !s.BodyLength && !s.Testing && (s.Identity || s.Covers)
 }
 
-// recipientSigned is whether s signs the worker's address in To or Cc. A
-// signature that Covers signs To, and Cc when there is one, and every copy
-// of each; the edge leaves a duplicated To or Cc empty in its headers.
-func recipientSigned(s signature, inTo, inCc bool) bool {
-	return s.Covers && (inTo || inCc)
+// signs is whether s signs every copy of field. A signature that Covers
+// signs every field Unsigned names but message-id; Unsigned lists the rest.
+func (s signature) signs(field string) bool {
+	if field == "message-id" && !s.Identity {
+		return false
+	}
+	return !slices.Contains(s.Unsigned, field)
 }
 
 func parse(raw json.RawMessage) (*check, bool) {
@@ -151,6 +173,25 @@ func SignerDomain(raw json.RawMessage) string {
 		return strings.ToLower(c.DKIM[i].Domain)
 	}
 	return ""
+}
+
+// Unsigned is what the usable signature whose d= is domain, or the From
+// domain when domain is empty, leaves unsigned (Decision.Unsigned), and
+// false when there is none.
+func Unsigned(raw json.RawMessage, domain string) ([]string, bool) {
+	c, ok := parse(raw)
+	if !ok {
+		return nil, false
+	}
+	domain = cmp.Or(domain, c.From.Domain)
+	if domain == "" {
+		return nil, false
+	}
+	i := signatureFrom(c, domain)
+	if i < 0 {
+		return nil, false
+	}
+	return c.DKIM[i].Unsigned, true
 }
 
 // FirstSigners maps each usable signature's hash to the first message, by
@@ -239,15 +280,16 @@ func Decide(w Worker, r Received, automatic string, firstSigners map[string]stri
 	}
 	sig := c.DKIM[si]
 	with := func(v Verdict, reason string) Decision {
-		return Decision{Verdict: v, Reason: reason, SignatureHash: sig.Hash}
+		return Decision{Verdict: v, Reason: reason, SignatureHash: sig.Hash, Unsigned: sig.Unsigned}
 	}
 	if first, ok := firstSigners[sig.Hash]; ok && first != r.ID {
 		return with(Ignored, "a replay of an email already received")
 	}
-	switch skew := c.DateSkewSeconds; {
-	case skew == nil:
+	if c.DateSkewSeconds == nil {
 		return with(Dropped, "it has no single signed date")
-	case *skew < -MaxDateAgeSecs || *skew > MaxDateAheadSecs:
+	}
+	skew := *c.DateSkewSeconds
+	if skew < -MaxDateAgeSecs || skew > MaxDateAheadSecs {
 		return with(Dropped, "its signed date is too far from when it arrived")
 	}
 	if !r.BootAttested {
@@ -255,11 +297,30 @@ func Decide(w Worker, r Received, automatic string, firstSigners map[string]stri
 	}
 	inTo := listed(c.Headers.To, w.Address)
 	inCc := listed(c.Headers.Cc, w.Address)
-	if !recipientSigned(sig, inTo, inCc) {
-		return with(Dropped, "the email agent's address isn't in a signed To or Cc (Bcc)")
+	if !inTo && !inCc {
+		return with(Dropped, "the email agent's address isn't in its To or Cc (Bcc)")
 	}
+	// The verdict follows the field the address was found in: To runs, Cc
+	// is context. A To or Cc the signature signs is enough; otherwise the
+	// signed Message-ID, a fresh Date and a signature no other email agent
+	// of the license has seen stand in for it.
+	verdict, reason := Request, ""
+	recipientSigned := inTo && sig.signs("to")
 	if !inTo {
-		return with(Context, "the email agent was only copied (Cc)")
+		verdict, reason = Context, "the email agent was only copied (Cc)"
+		recipientSigned = sig.signs("cc")
 	}
-	return with(Request, "")
+	if recipientSigned {
+		return with(verdict, reason)
+	}
+	if !sig.signs("message-id") || strings.TrimSpace(c.Headers.MessageID) == "" {
+		return with(Dropped, "the email agent's address isn't in a signed To or Cc, and its Message-ID isn't signed")
+	}
+	if skew < -MaxUnsignedRecipientAgeSecs {
+		return with(Dropped, "its To or Cc isn't signed, and its signed date is more than 6 hours before it arrived")
+	}
+	if w.SeenElsewhere != nil && w.SeenElsewhere(sig.Hash) {
+		return with(Dropped, "a replay of an email another email agent already received")
+	}
+	return with(verdict, reason)
 }

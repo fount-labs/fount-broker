@@ -2,6 +2,7 @@ package decide
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -232,5 +233,89 @@ func TestSignerDomainIsTheSignatureConfirmingRecords(t *testing.T) {
 	none := checkJSON(t, "dana@example.com", []string{worker}, nil, "h1", func(c map[string]any) { c["dkim"] = []any{} })
 	if got := SignerDomain(none); got != "" {
 		t.Fatalf("unsigned: %q", got)
+	}
+}
+
+// loose is a check whose signature signs the sender's identity but leaves
+// unsigned, so it neither Covers nor is Aligned (fount sender-rules.md).
+func loose(t *testing.T, to, cc []string, hash string, skew int, messageID string, unsigned ...string) Received {
+	return received("a", 1, checkJSON(t, "dana@example.com", to, cc, hash, func(c map[string]any) {
+		sig := c["dkim"].([]any)[0].(map[string]any)
+		sig["covers"], sig["aligned"], sig["identity"], sig["unsigned"] = false, false, true, unsigned
+		c["aligned"], c["recipient_signed"], c["date_skew_seconds"] = false, false, skew
+		c["headers"].(map[string]any)["message_id"] = messageID
+	}))
+}
+
+const hour = 60 * 60
+
+func TestMicrosoftShapedMail(t *testing.T) {
+	w := newWorker(dana)
+	toWorker := []string{worker}
+	for _, c := range []struct {
+		name string
+		r    Received
+		want Verdict
+	}{
+		{"within 6 hours", loose(t, toWorker, nil, "h1", -5*hour, "<m@example.com>", "to"), Request},
+		{"at 7 hours", loose(t, toWorker, nil, "h1", -7*hour, "<m@example.com>", "to"), Dropped},
+		{"an hour ahead", loose(t, toWorker, nil, "h1", hour, "<m@example.com>", "to"), Request},
+		{"no Message-ID", loose(t, toWorker, nil, "h1", -60, "", "to"), Dropped},
+		{"Message-ID unsigned", loose(t, toWorker, nil, "h1", -60, "<m@example.com>", "to", "message-id"), Dropped},
+		{"only copied, Cc unsigned", loose(t, []string{"x@example.com"}, toWorker, "h1", -60, "<m@example.com>", "to", "cc"), Context},
+		{"Bcc", loose(t, []string{"x@example.com"}, nil, "h1", -60, "<m@example.com>", "to"), Dropped},
+	} {
+		d := verdictOf(w, c.r)
+		if d.Verdict != c.want {
+			t.Errorf("%s: %+v, want %s", c.name, d, c.want)
+		}
+		if d.Verdict == Dropped && (d.Reason == "" || strings.Contains(d.Reason, "message-id")) {
+			t.Errorf("%s: reason %q", c.name, d.Reason)
+		}
+	}
+}
+
+func TestAnUnsignedRecipientsSignatureSeenOnAnotherAgentIsDropped(t *testing.T) {
+	w := newWorker(dana)
+	w.SeenElsewhere = func(h string) bool { return h == "h1" }
+	if d := verdictOf(w, loose(t, []string{worker}, nil, "h1", -60, "<m@example.com>", "to")); d.Verdict != Dropped || !strings.Contains(d.Reason, "another email agent") {
+		t.Fatalf("unsigned recipient: %+v", d)
+	}
+	// A signed recipient names this agent: the same mail sent to two of
+	// them runs on each.
+	if d := verdictOf(w, received("a", 1, checkJSON(t, "dana@example.com", []string{worker}, nil, "h1", nil))); d.Verdict != Request {
+		t.Fatalf("signed recipient: %+v", d)
+	}
+}
+
+func TestProtonShapedMailRunsAndDropsItsUnsignedFields(t *testing.T) {
+	d := verdictOf(newWorker(dana), loose(t, []string{worker}, nil, "h1", -40*hour, "<p@example.com>", "in-reply-to", "references", "content-type", "mime-version"))
+	if d.Verdict != Request || !slices.Contains(d.Unsigned, "in-reply-to") || !slices.Contains(d.Unsigned, "references") {
+		t.Fatalf("%+v", d)
+	}
+}
+
+func TestACheckFromBeforeIdentityStaysStrict(t *testing.T) {
+	r := received("a", 1, checkJSON(t, "dana@example.com", []string{worker}, nil, "h1", func(c map[string]any) {
+		sig := c["dkim"].([]any)[0].(map[string]any)
+		sig["covers"], sig["aligned"], sig["unsigned"] = false, false, []string{"to"}
+		c["headers"].(map[string]any)["message_id"] = "<m@example.com>"
+	}))
+	if d := verdictOf(newWorker(dana), r); d.Verdict != Dropped {
+		t.Fatalf("%+v", d)
+	}
+	gmail := verdictOf(newWorker(dana), received("b", 1, checkJSON(t, "dana@example.com", []string{worker}, nil, "h2", nil)))
+	if gmail.Verdict != Request || len(gmail.Unsigned) != 0 {
+		t.Fatalf("fully signed: %+v", gmail)
+	}
+}
+
+func TestUnsignedIsTheCountingSignatures(t *testing.T) {
+	raw := loose(t, []string{worker}, nil, "h1", -60, "<m@example.com>", "to", "cc").SenderCheck
+	if u, ok := Unsigned(raw, ""); !ok || !slices.Equal(u, []string{"to", "cc"}) {
+		t.Fatalf("%v %v", u, ok)
+	}
+	if _, ok := Unsigned(raw, "example.net"); ok {
+		t.Fatal("another domain")
 	}
 }

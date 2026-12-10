@@ -111,9 +111,15 @@ type Signature struct {
 	// Testing is true when the key record has t=y.
 	Testing bool `json:"testing"`
 	// Covers is true when every field design §6 requires is signed, and no
-	// signed field has an unsigned second copy.
+	// signed field has an unsigned second copy. It keeps this strict meaning
+	// alongside Identity, as the edge's does.
 	Covers bool `json:"covers"`
-	// Unsigned lists the required fields that fail Covers.
+	// Identity is true when the signature passes, is strong (as Aligned,
+	// without the domain or Covers), and From, Date and Subject are each
+	// present with every copy signed.
+	Identity bool `json:"identity"`
+	// Unsigned lists each checked field that is present, or required, and not
+	// fully signed (every copy listed in h=).
 	Unsigned []string `json:"unsigned,omitempty"`
 	// Hash is the SHA-256 of the b= value, for the app's replay check.
 	Hash string `json:"hash"`
@@ -164,9 +170,18 @@ type Headers struct {
 }
 
 // required are always signed; whenPresent are signed if the message has them.
+// Together they decide Covers, the old strict rule.
 var (
 	required    = []string{"from", "to", "date", "subject"}
 	whenPresent = []string{"cc", "content-type", "mime-version", "reply-to", "in-reply-to", "references"}
+)
+
+// checked are the fields Unsigned reports on; identity are the ones Identity
+// needs every copy of signed. Both match the edge's sender check.
+var (
+	checked = []string{"from", "to", "date", "subject", "message-id", "cc", "reply-to",
+		"in-reply-to", "references", "content-type", "mime-version"}
+	identity = []string{"from", "date", "subject"}
 )
 
 const maxSignatures = 8
@@ -358,35 +373,48 @@ func checkDKIM(ctx context.Context, raw []byte, fields []field, fromDomain strin
 		rec := keys.txt[s.Selector+"._domainkey."+s.Domain]
 		keys.mu.Unlock()
 		s.KeyBits, s.Testing = keyFacts(rec)
-		s.Unsigned = unsigned(s.Headers, counts)
-		s.Covers = len(s.Unsigned) == 0
+		listed := map[string]int{}
+		for _, name := range s.Headers {
+			listed[name]++
+		}
+		s.Unsigned = unsigned(listed, counts)
+		s.Covers = covers(listed, counts)
 		goodAlg := s.Algorithm == "ed25519-sha256" || s.Algorithm == "rsa-sha256" && s.KeyBits >= 1024
-		s.Aligned = s.Result == "pass" && fromDomain != "" && s.Domain == fromDomain && goodAlg && !s.BodyLength && !s.Testing && s.Covers
+		strong := s.Result == "pass" && goodAlg && !s.BodyLength && !s.Testing
+		s.Identity = strong && !slices.ContainsFunc(identity, func(n string) bool { return counts[n] == 0 || listed[n] < counts[n] })
+		s.Aligned = strong && fromDomain != "" && s.Domain == fromDomain && s.Covers
 		sigs = append(sigs, s)
 	}
 	return sigs
 }
 
-// unsigned lists the required fields a signature doesn't fully cover. A field
-// with n copies must be listed at least n times in h=, or an unsigned copy
-// could be the one a reader shows.
-func unsigned(h []string, counts map[string]int) []string {
-	listed := map[string]int{}
-	for _, name := range h {
-		listed[name]++
-	}
+// unsigned lists the checked fields a signature doesn't fully cover, and the
+// required ones the message lacks. A field with n copies must be listed at
+// least n times in h=, or an unsigned copy could be the one a reader shows.
+func unsigned(listed, counts map[string]int) []string {
 	var out []string
-	for _, name := range required {
-		if counts[name] == 0 || listed[name] < counts[name] {
-			out = append(out, name)
-		}
-	}
-	for _, name := range whenPresent {
-		if listed[name] < counts[name] {
+	for _, name := range checked {
+		if counts[name] == 0 && slices.Contains(required, name) || listed[name] < counts[name] {
 			out = append(out, name)
 		}
 	}
 	return out
+}
+
+// covers is Covers: every required field present and fully signed, and every
+// whenPresent field fully signed.
+func covers(listed, counts map[string]int) bool {
+	for _, name := range required {
+		if counts[name] == 0 || listed[name] < counts[name] {
+			return false
+		}
+	}
+	for _, name := range whenPresent {
+		if listed[name] < counts[name] {
+			return false
+		}
+	}
+	return true
 }
 
 func sigHash(val string) string {
