@@ -2,6 +2,7 @@ package mail
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -137,37 +138,63 @@ func TestSetRouting(t *testing.T) {
 		t.Fatal(err)
 	}
 	owners := []string{"dana@example.com"}
-	if err := s.SetRouting(ctx, v.MailboxID, 1, owners, nil); !errors.Is(err, ErrNotCoordinated) {
+	if err := s.SetRouting(ctx, v.MailboxID, 1, owners, nil, nil); !errors.Is(err, ErrNotCoordinated) {
 		t.Fatalf("not enrolled: %v", err)
 	}
 	if err := s.Enroll(ctx, v.MailboxID); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetRouting(ctx, v.MailboxID, 0, owners, nil); !errors.Is(err, ErrRequest) {
+	if err := s.SetRouting(ctx, v.MailboxID, 0, owners, nil, nil); !errors.Is(err, ErrRequest) {
 		t.Fatalf("version 0: %v", err)
 	}
 	signers := map[string]string{"dana@example.com": "example-com.20230601.gappssmtp.com"}
-	if err := s.SetRouting(ctx, v.MailboxID, 2, owners, signers); err != nil {
+	if err := s.SetRouting(ctx, v.MailboxID, 2, owners, nil, signers); err != nil {
 		t.Fatal(err)
 	}
 	if m := f.coord.Mailbox(v.MailboxID); m.RoutingVersion != 2 || fmt.Sprint(m.Owners) != fmt.Sprint(owners) || fmt.Sprint(m.Signers) != fmt.Sprint(signers) {
 		t.Fatalf("edge holds %+v", m)
 	}
 	// The same version and list again is a retry: it succeeds.
-	if err := s.SetRouting(ctx, v.MailboxID, 2, owners, signers); err != nil {
+	if err := s.SetRouting(ctx, v.MailboxID, 2, owners, nil, signers); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
 	two := []string{"dana@example.com", "lee@client.example"}
 	for _, ver := range []uint64{1, 2} {
-		if err := s.SetRouting(ctx, v.MailboxID, ver, two, nil); !StaleRouting(err) {
+		if err := s.SetRouting(ctx, v.MailboxID, ver, two, nil, nil); !StaleRouting(err) {
 			t.Fatalf("version %d: %v", ver, err)
 		}
 	}
-	if err := s.SetRouting(ctx, v.MailboxID, 3, two, nil); err != nil {
+	if err := s.SetRouting(ctx, v.MailboxID, 3, two, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if m := f.coord.Mailbox(v.MailboxID); len(m.Signers) != 0 {
 		t.Fatalf("no signers sent, none held: %+v", m.Signers)
+	}
+	if m := f.coord.Mailbox(v.MailboxID); len(m.Senders) != 0 || strings.Contains(string(m.RoutingBody), `"senders"`) {
+		t.Fatalf("no senders, none sent: %+v %s", m.Senders, m.RoutingBody)
+	}
+
+	// Added senders go as "senders", each also an owner.
+	if err := s.SetRouting(ctx, v.MailboxID, 4, two, []string{"eve@else.example"}, nil); !errors.Is(err, ErrRequest) {
+		t.Fatalf("a sender who isn't an owner: %v", err)
+	}
+	if err := s.SetRouting(ctx, v.MailboxID, 4, two, []string{"lee@client.example"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	m := f.coord.Mailbox(v.MailboxID)
+	var body struct {
+		Owners  []string `json:"owners"`
+		Senders []string `json:"senders"`
+	}
+	if err := json.Unmarshal(m.RoutingBody, &body); err != nil {
+		t.Fatal(err)
+	}
+	if m.RoutingVersion != 4 || fmt.Sprint(m.Senders) != "[lee@client.example]" || fmt.Sprint(body.Owners) != fmt.Sprint(two) || fmt.Sprint(body.Senders) != "[lee@client.example]" {
+		t.Fatalf("edge holds %+v from %s", m, m.RoutingBody)
+	}
+	// The same version and owners with other senders is no retry.
+	if err := s.SetRouting(ctx, v.MailboxID, 4, two, nil, nil); !StaleRouting(err) {
+		t.Fatalf("version 4 without the sender: %v", err)
 	}
 }
 

@@ -68,6 +68,7 @@ var opRoles = map[string]Role{
 	"setReplyMode": RoleAdmin,
 	"setWebAccess": RoleAdmin,
 	"setModel":     RoleAdmin,
+	"setSenders":   RoleAdmin,
 	"setPaused":    RoleAdmin,
 }
 

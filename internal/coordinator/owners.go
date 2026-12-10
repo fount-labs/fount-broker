@@ -20,11 +20,13 @@ import (
 //     account;
 //
 // each by the verified email their account last connected with
-// (accountemail.go). Anyone without one isn't an owner. An address at the
-// worker's own mail domain never is.
+// (accountemail.go). Anyone without one isn't an owner. Then the addresses
+// an admin added to the worker (senders.go), each treated as an owner for
+// mail. An address at the worker's own mail domain never is, nor an added
+// one at a Fount mail domain.
 
 // ownersOf are the owners of workerID, whose address is address, lower-case,
-// sorted, each once.
+// each once: the derived owners sorted, then the added senders.
 func (c *Coordinator) ownersOf(workerID, address string) []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -45,9 +47,57 @@ func (c *Coordinator) ownersKnown(workerID, address string) ([]string, error) {
 	return c.ownersKnownLocked(workerID, address)
 }
 
-// ownersKnownLocked is ownersKnown with c.mu held. An account with no
-// verified email kept yet isn't an owner until it connects.
+// ownersKnownLocked is ownersKnown with c.mu held: the derived owners,
+// sorted, then the added senders who aren't among them, each once.
 func (c *Coordinator) ownersKnownLocked(workerID, address string) ([]string, error) {
+	owners, senders, err := c.ownersSplitLocked(workerID, address)
+	if err != nil {
+		return nil, err
+	}
+	return append(owners, senders...), nil
+}
+
+// ownersSplit is ownersKnown as its two parts: the owners worked out from
+// the team or account, and the added senders who aren't among them.
+func (c *Coordinator) ownersSplit(workerID, address string) (owners, senders []string, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.ownersSplitLocked(workerID, address)
+}
+
+// ownersSplitLocked is ownersSplit with c.mu held.
+func (c *Coordinator) ownersSplitLocked(workerID, address string) (owners, senders []string, err error) {
+	owners, err = c.derivedOwnersLocked(workerID, address)
+	if err != nil {
+		return nil, nil, err
+	}
+	w, ok := c.state.Workers[workerID]
+	if !ok || owners == nil && c.teamGone(w) {
+		return owners, nil, nil
+	}
+	for _, s := range w.Senders {
+		d := domainOf(s)
+		if slices.Contains(owners, s) || slices.Contains(senders, s) || fountMailDomain(d) || strings.EqualFold(d, domainOf(address)) {
+			continue
+		}
+		senders = append(senders, s)
+	}
+	return owners, senders, nil
+}
+
+// derivedOwners is derivedOwnersLocked, taking c.mu.
+func (c *Coordinator) derivedOwners(workerID, address string) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	owners, _ := c.derivedOwnersLocked(workerID, address)
+	return owners
+}
+
+// derivedOwnersLocked are the owners worked out from the worker's team or
+// account, sorted, each once: no added senders. An account with no
+// verified email kept yet isn't an owner until it connects. Called with
+// c.mu held.
+func (c *Coordinator) derivedOwnersLocked(workerID, address string) ([]string, error) {
 	w, ok := c.state.Workers[workerID]
 	if !ok {
 		return nil, nil
@@ -149,4 +199,14 @@ func (c *Coordinator) treeMailable(t *Tree, workerID string) ([]string, error) {
 		return nil, err
 	}
 	return c.mailableOwners(workerID, mb.Address), nil
+}
+
+// teamGone says w's team was deleted: nobody emails its workers, added
+// senders neither. Called with c.mu held.
+func (c *Coordinator) teamGone(w *Worker) bool {
+	if w.Team == "" {
+		return false
+	}
+	st, err := c.teamState(w.Team)
+	return err == nil && st.deleted
 }

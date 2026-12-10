@@ -156,6 +156,7 @@ func (f *fakeMailEdge) serve(w http.ResponseWriter, r *http.Request) {
 // email is one message for the fake edge to hold.
 type email struct {
 	from, to   string
+	cc         []string
 	recipient  string // the envelope recipient; to's address when empty
 	subject    string
 	inReplyTo  string
@@ -215,7 +216,7 @@ func (f *fakeMailEdge) deliver(mb Mailbox, e email) string {
 		"from":    map[string]any{"address": e.from, "domain": domain, "name": "Dana"},
 		"dkim":    dkim,
 		"aligned": aligned, "recipient_signed": aligned, "date_skew_seconds": -30,
-		"headers":    map[string]any{"to": []string{e.to}, "subject": e.subject, "in_reply_to": e.inReplyTo, "references": e.references, "message_id": e.messageID},
+		"headers":    map[string]any{"to": []string{e.to}, "cc": e.cc, "subject": e.subject, "in_reply_to": e.inReplyTo, "references": e.references, "message_id": e.messageID},
 		"raw_sha256": hex.EncodeToString(sum[:]),
 	})
 	at := e.receivedAt

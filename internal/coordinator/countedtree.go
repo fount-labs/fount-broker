@@ -14,12 +14,13 @@ import (
 // Workers' changes the vault counts (broker review M1). A tree change is a
 // plain save unless it takes something away or moves the mail ledger on;
 // a disk replayed to before such a change would bring back what it took
-// (a pause, a narrower web access) or run mail again. Who may email a
-// worker isn't in its tree: its owners are worked out from the team's log
-// (owners.go), which is counted on its own. So:
+// (a pause, a narrower web access, a removed sender) or run mail again. Who
+// may email a worker is mostly not in its tree: its owners are worked out
+// from the team's log (owners.go), which is counted on its own; the
+// addresses an admin added (senders.go) are. So:
 //
 //   - a change that takes something away (Tree.countChange: mail paused,
-//     web access narrowed) is counted before it is acknowledged, one vault
+//     web access narrowed, a sender removed) is counted before it is acknowledged, one vault
 //     round trip and one backup root each, at the rate people make them;
 //   - mail-ledger progress is counted at most once every ledgerCountEvery,
 //     with everything owed since, by the mail loop and the backup loop: at
@@ -319,6 +320,18 @@ func (t *Tree) noteTakenAway(path string, data []byte) error {
 			return err
 		}
 		if webReach(now.Mode) < webReach(was.Mode) {
+			t.countChange()
+		}
+	case sendersPath:
+		was, err := loadSenderSettings(t)
+		if err != nil {
+			return err
+		}
+		var now senderSettings
+		if err := json.Unmarshal(data, &now); err != nil {
+			return err
+		}
+		if !isSubset(was.Senders, now.Senders) {
 			t.countChange()
 		}
 	}

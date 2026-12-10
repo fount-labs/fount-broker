@@ -156,7 +156,10 @@ type MailSettings struct {
 	// sends it (mailpush.go). OwnersSent says the edge has taken a list of
 	// owners at all: settings from before owners were worked out had
 	// requesters on the edge's list instead, which the first send replaces.
-	EdgeOwners     []string `json:"edgeOwners,omitempty"`
+	EdgeOwners []string `json:"edgeOwners,omitempty"`
+	// EdgeSenders are those of EdgeOwners the edge took marked as added
+	// senders (senders.go).
+	EdgeSenders    []string `json:"edgeSenders,omitempty"`
 	OwnersSent     bool     `json:"ownersSent,omitempty"`
 	RoutingVersion uint64   `json:"routingVersion,omitempty"`
 	// Paused is the worker's own pause (setPaused): its mail doesn't run.
@@ -199,7 +202,7 @@ func writeJSON(t *Tree, path string, v any) error {
 		}
 	case mailLedgerPath:
 		t.ledger = true
-	case mailSettingsPath, replySettingsPath, webSettingsPath:
+	case mailSettingsPath, replySettingsPath, webSettingsPath, sendersPath:
 		if err := t.noteTakenAway(path, data); err != nil {
 			return err
 		}
@@ -295,10 +298,15 @@ func (c *Coordinator) mailboxHolder(workerID, mailboxID string) string {
 }
 
 // MailView is a worker's mail settings as a client reads them: no keys.
-// Owners are who may email it and whom it emails, as they stand now.
+// Owners are who may email it and whom it emails as they stand now, worked
+// out from its team or account; Senders the addresses an admin added
+// (senders.go), each with whether it is proved, who may too, and
+// SendersRevision setSenders' base.
 type MailView struct {
-	Address string   `json:"address"`
-	Owners  []string `json:"owners"`
+	Address         string       `json:"address"`
+	Owners          []string     `json:"owners"`
+	Senders         []SenderView `json:"senders"`
+	SendersRevision uint64       `json:"sendersRevision"`
 	MailSettings
 	Renewal *Renewed `json:"renewal,omitempty"`
 	// Web and WebRevision are the worker's web setting (webaccess.go) and
@@ -333,8 +341,14 @@ func (c *Coordinator) mailView(device, workerID string) (MailView, error) {
 		if err != nil {
 			return err
 		}
+		ss, err := loadSenderSettings(t)
+		if err != nil {
+			return err
+		}
 		v = MailView{
-			Address: mb.Address, Owners: c.ownersOf(workerID, mb.Address), MailSettings: *s, Web: ws.Mode, WebRevision: ws.Revision,
+			Address: mb.Address, Owners: c.derivedOwners(workerID, mb.Address),
+			Senders: c.senderViews(workerID, ss.Senders), SendersRevision: ss.Revision,
+			MailSettings: *s, Web: ws.Mode, WebRevision: ws.Revision,
 			Model: ms.Model, ModelRevision: ms.Revision, Models: agentModelIDs(), DefaultModel: c.defaultModel(),
 		}
 		if v.Owners == nil {

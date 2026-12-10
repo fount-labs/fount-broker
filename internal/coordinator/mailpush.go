@@ -20,7 +20,8 @@ import (
 // (MailSettings.EdgeOwners), and its pause when PauseUnsent says so, clearing
 // that only once the edge has answered and only if nothing changed it
 // meanwhile. A team's list changing kicks its workers' passes (teamlog.go),
-// and so does an owner's verified email changing (accountemail.go).
+// and so do an owner's verified email changing (accountemail.go) and an
+// admin changing the worker's added senders (senders.go).
 
 // maxRoutingTries bounds the versions one pass tries when the edge says a
 // version is stale: it holds a newer list than the coordinator knows, as when
@@ -38,6 +39,13 @@ func (c *Coordinator) sendOwedSettings(ctx context.Context, w Worker) (*MailSett
 		if s, err = loadMailSettings(t); err != nil {
 			return err
 		}
+		// The state's copy of the added senders follows the tree's, in
+		// case keeping it after a change failed.
+		ss, err := loadSenderSettings(t)
+		if err != nil {
+			return err
+		}
+		c.syncSenders(w.ID, ss)
 		mb, err = loadMailbox(t)
 		if errors.Is(err, ErrNoMailbox) {
 			mb, err = nil, nil
@@ -56,16 +64,16 @@ func (c *Coordinator) sendOwedSettings(ctx context.Context, w Worker) (*MailSett
 			errs = append(errs, fmt.Errorf("pause: %w", err))
 		}
 	}
-	wanted, err := c.ownersKnown(w.ID, mb.Address)
+	derived, senders, err := c.ownersSplit(w.ID, mb.Address)
 	if err != nil {
 		// Nothing is known of the owners: the edge keeps the list it has
 		// until a later pass can read them.
 		log.Printf("worker %s: owners not sent: %v", w.ID, err)
 		return s, errors.Join(errs...)
 	}
-	next, more := nextOwners(s.EdgeOwners, wanted)
-	if !s.OwnersSent || !slices.Equal(next, s.EdgeOwners) {
-		took, err := c.sendRouting(ctx, w, s, next)
+	next, more := nextOwners(s.EdgeOwners, append(derived, senders...))
+	if !s.OwnersSent || !slices.Equal(next, s.EdgeOwners) || !slices.Equal(sendersIn(next, senders), s.EdgeSenders) {
+		took, err := c.sendRouting(ctx, w, s, next, senders)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("owners: %w", err))
 		}
@@ -90,19 +98,21 @@ func (c *Coordinator) sendPause(ctx context.Context, w Worker, s *MailSettings) 
 	})
 }
 
-// sendRouting writes w's owner list, owners. It reports whether the edge took a list with a new owner in it.
+// sendRouting writes w's owner list, owners, marking those of them among
+// senders as added senders (the edge sends owner notices only to the rest).
+// It reports whether the edge took a list with a new owner in it.
 //
 // An owner is proved only by their own domain's signature
 // (owner-signer-confirmation.md: no other signer for launch). The edge keeps
 // a signer it recorded before for an owner a list names without one, and
 // mail it admits by that signer decide drops, so each owner is sent with
 // their own domain, which clears it.
-func (c *Coordinator) sendRouting(ctx context.Context, w Worker, s *MailSettings, owners []string) (bool, error) {
+func (c *Coordinator) sendRouting(ctx context.Context, w Worker, s *MailSettings, owners, senders []string) (bool, error) {
 	version := s.RoutingVersion + 1
 	added := !isSubset(owners, s.EdgeOwners)
 	var err error
 	for tries := 0; tries < maxRoutingTries; {
-		err = c.mail.service.SetRouting(ctx, w.Mailbox, version, owners, ownSigners(owners))
+		err = c.mail.service.SetRouting(ctx, w.Mailbox, version, owners, sendersIn(owners, senders), ownSigners(owners))
 		switch {
 		case mail.StaleRouting(err):
 			version++
@@ -114,7 +124,7 @@ func (c *Coordinator) sendRouting(ctx context.Context, w Worker, s *MailSettings
 			log.Printf("worker %s: the edge's owner-notice limit holds a new owner back for now", w.ID)
 			owners = slices.DeleteFunc(slices.Clone(owners), func(a string) bool { return !slices.Contains(s.EdgeOwners, a) })
 			added = false
-			if s.OwnersSent && slices.Equal(owners, s.EdgeOwners) {
+			if s.OwnersSent && slices.Equal(owners, s.EdgeOwners) && slices.Equal(sendersIn(owners, senders), s.EdgeSenders) {
 				return false, nil
 			}
 			continue
@@ -125,7 +135,7 @@ func (c *Coordinator) sendRouting(ctx context.Context, w Worker, s *MailSettings
 	case err == nil:
 		return added, c.changeMailSettings(w.ID, func(cur *MailSettings) bool {
 			cur.RoutingVersion = max(cur.RoutingVersion, version)
-			cur.EdgeOwners, cur.OwnersSent = owners, true
+			cur.EdgeOwners, cur.EdgeSenders, cur.OwnersSent = owners, sendersIn(owners, senders), true
 			return true
 		})
 	case mail.StaleRouting(err):

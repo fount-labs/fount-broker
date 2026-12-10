@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -637,16 +638,23 @@ func (s *Service) RotateDecryptionKey(ctx context.Context, mailbox string, next 
 // SetRouting writes an enrolled worker's owner list at version (security
 // review 2026-11-19, H1; POST /coordinator/routing), signed by the current
 // generation's key: PUT /routing's rule and limits, which the edge no longer
-// takes from a device for an enrolled mailbox. signers maps an owner to the
+// takes from a device for an enrolled mailbox. senders are those of owners an
+// admin added (fount docs/plans/allowed-senders.md), sent as "senders" when
+// there are any: the edge tells only the other owners of a new one. signers maps an owner to the
 // DKIM domain whose signed mail proves them, for an owner whose isn't their
 // address's domain; the edge reads a missing one as that domain. The version
 // must not go backwards; the stored version again with the same list succeeds
 // and changes nothing, so a retry after a lost answer is safe. StaleRouting
 // reports a version the edge refused, and an *EdgeError with status 429 the
 // day's new-owner limit.
-func (s *Service) SetRouting(ctx context.Context, mailbox string, version uint64, owners []string, signers map[string]string) error {
+func (s *Service) SetRouting(ctx context.Context, mailbox string, version uint64, owners, senders []string, signers map[string]string) error {
 	if !validHex(mailbox, 32) || version == 0 {
 		return fmt.Errorf("%w: a mailbox is 64 lowercase hex characters and a routing version at least 1", ErrRequest)
+	}
+	for _, a := range senders {
+		if !slices.Contains(owners, a) {
+			return fmt.Errorf("%w: sender %s isn't on the owner list", ErrRequest, a)
+		}
 	}
 	if owners == nil {
 		owners = []string{}
@@ -655,8 +663,9 @@ func (s *Service) SetRouting(ctx context.Context, mailbox string, version uint64
 		MailboxID string            `json:"mailbox_id"`
 		Version   uint64            `json:"version"`
 		Owners    []string          `json:"owners"`
+		Senders   []string          `json:"senders,omitempty"`
 		Signers   map[string]string `json:"signers,omitempty"`
-	}{mailbox, version, owners, signers})
+	}{mailbox, version, owners, senders, signers})
 	if err != nil {
 		return err
 	}

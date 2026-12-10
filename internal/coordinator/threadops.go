@@ -23,8 +23,8 @@ import (
 //
 // A thread has one operation, markRead (threadread.go): its work is asked
 // for and answered by email alone (email-only-agents.md C3). A worker's are
-// its settings: setPaused (mailops.go), setReplyMode (draftops.go) and
-// setWebAccess.
+// its settings: setPaused (mailops.go), setReplyMode (draftops.go),
+// setWebAccess, setModel (agentmodel.go) and setSenders (senders.go).
 
 // ErrUnsupported is an operation this home doesn't apply yet.
 var ErrUnsupported = errors.New("not supported by Fount Cloud yet")
@@ -197,6 +197,8 @@ func (c *Coordinator) applyWorkerOp(device, workerID string, env workerOpEnvelop
 		return c.applyWebAccess(device, workerID, env)
 	case env.Kind == "setModel":
 		return c.applyModel(device, workerID, env)
+	case env.Kind == "setSenders":
+		return c.applySenders(device, workerID, env)
 	}
 	return OpResult{}, fmt.Errorf("%w: no worker operation %q", ErrInvalid, env.Kind)
 }

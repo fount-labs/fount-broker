@@ -91,6 +91,11 @@ type Worker struct {
 	// worker no list has added, and for one added before it was kept;
 	// Account is both then.
 	License string `json:"license,omitempty"`
+	// Senders are the addresses an admin added to who may email it, and
+	// SendersRevision their list's revision: a copy of its tree's
+	// senders.json (senders.go), so owners are worked out from the state.
+	Senders         []string `json:"senders,omitempty"`
+	SendersRevision uint64   `json:"sendersRevision,omitempty"`
 }
 
 type JobState string

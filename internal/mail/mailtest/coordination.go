@@ -78,11 +78,14 @@ type CoordinatedMailbox struct {
 	SigningKey ed25519.PublicKey
 	// DecryptionKey is the X25519 public key a rotation set, nil before one.
 	DecryptionKey []byte
-	// Owners, Signers and RoutingVersion are the owner list POST
-	// /coordinator/routing wrote last.
+	// Owners, Senders, Signers and RoutingVersion are the owner list POST
+	// /coordinator/routing wrote last, and RoutingBody its request body.
+	// Senders are those of Owners marked as added senders.
 	Owners         []string
+	Senders        []string
 	Signers        map[string]string
 	RoutingVersion uint64
+	RoutingBody    []byte
 	// Removed is set by POST /coordinator/remove, which also unenrolls it.
 	Removed bool
 }
@@ -370,6 +373,7 @@ func (c *Coordination) routing(w http.ResponseWriter, body []byte) {
 		MailboxID string            `json:"mailbox_id"`
 		Version   uint64            `json:"version"`
 		Owners    []string          `json:"owners"`
+		Senders   []string          `json:"senders"`
 		Signers   map[string]string `json:"signers"`
 	}
 	if json.Unmarshal(body, &req) != nil {
@@ -399,7 +403,13 @@ func (c *Coordination) routing(w http.ResponseWriter, body []byte) {
 			return
 		}
 	}
-	if req.Version < m.RoutingVersion || req.Version == m.RoutingVersion && !slices.Equal(req.Owners, m.Owners) {
+	for _, a := range req.Senders {
+		if !slices.Contains(req.Owners, a) {
+			refuse(http.StatusBadRequest, "", "a sender names no owner").Write(w)
+			return
+		}
+	}
+	if req.Version < m.RoutingVersion || req.Version == m.RoutingVersion && (!slices.Equal(req.Owners, m.Owners) || !slices.Equal(req.Senders, m.Senders)) {
 		refuse(http.StatusConflict, "", "routing version did not advance").Write(w)
 		return
 	}
@@ -427,7 +437,8 @@ func (c *Coordination) routing(w http.ResponseWriter, body []byte) {
 	}
 	if req.Version > m.RoutingVersion {
 		m.Owners, m.RoutingVersion = slices.Clone(req.Owners), req.Version
-		m.Signers = maps.Clone(req.Signers)
+		m.Senders, m.Signers = slices.Clone(req.Senders), maps.Clone(req.Signers)
+		m.RoutingBody = slices.Clone(body)
 		c.touch(m)
 	}
 	json.NewEncoder(w).Encode(map[string]any{"version": req.Version, "owners": len(req.Owners)})
@@ -499,7 +510,7 @@ func (c *Coordination) SetRouting(mailbox string, version uint64, owners []strin
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	m := c.box(mailbox)
-	m.Owners, m.RoutingVersion = slices.Clone(owners), version
+	m.Owners, m.Senders, m.RoutingVersion = slices.Clone(owners), nil, version
 	c.touch(m)
 }
 
