@@ -26,7 +26,7 @@ func TestTheCoordinatorSendsTheOwners(t *testing.T) {
 		t.Fatal("a list the edge took was sent again")
 	}
 
-	r.c.noteVerifiedEmail(w.Account, "dana@new.example")
+	r.c.noteAccountEmail(w.Account, "dana@new.example")
 	r.pass()
 	if e := r.edge.coord.Mailbox(mb.MailboxID); e.RoutingVersion != 2 || fmt.Sprint(e.Owners) != "[dana@new.example]" {
 		t.Fatalf("edge holds %d %v", e.RoutingVersion, e.Owners)
@@ -50,7 +50,7 @@ func TestAStaleRoutingVersionStepsPast(t *testing.T) {
 
 	// Further ahead than one pass tries: the next pass goes on.
 	r.edge.coord.SetRouting(mb.MailboxID, 6+maxRoutingTries+2, []string{"old@example.com"})
-	r.c.noteVerifiedEmail(w.Account, "dana@new.example")
+	r.c.noteAccountEmail(w.Account, "dana@new.example")
 	r.pass()
 	if s := r.settings(w.ID); s.RoutingVersion != 6+maxRoutingTries || fmt.Sprint(s.EdgeOwners) != "[dana@example.com]" {
 		// 7 to 6+maxRoutingTries were tried and refused.
@@ -176,7 +176,7 @@ func TestAnOwnerIsKnownByAVerifiedEmail(t *testing.T) {
 	if s := r.settings(w.ID); !s.OwnersSent {
 		t.Fatalf("settings %+v", s)
 	}
-	r.c.noteVerifiedEmail(w.Account, "dana@new.example")
+	r.c.noteAccountEmail(w.Account, "dana@new.example")
 	r.pass()
 	if e := r.edge.coord.Mailbox(mb.MailboxID); fmt.Sprint(e.Owners) != "[dana@new.example]" {
 		t.Fatalf("edge holds %v", e.Owners)
@@ -245,7 +245,7 @@ func TestAWorkerSendsItsKnownOwnersAtOnce(t *testing.T) {
 func TestARemovalGoesWhileAnotherMemberIsUnknown(t *testing.T) {
 	r := newTeamMailRig(t, modeFull)
 	bob := newTestDevice(t)
-	r.c.noteVerifiedEmail("bob", "bob@example.com")
+	r.c.noteAccountEmail("bob", "bob@example.com")
 	r.tt.set("m_bob", "bob", RoleReviewer, bob)
 	r.joinUnknown()
 	r.sentOwners(r.w, r.mb, "bob@example.com", "dana@example.com")
@@ -280,7 +280,7 @@ func TestAnUnreadableTeamSendsNoOwners(t *testing.T) {
 func TestAnOwnerOnAnUnusualDomainDoesntBlockTheList(t *testing.T) {
 	r := newTeamMailRig(t, modeFull)
 	r.join()
-	r.c.noteVerifiedEmail("maria", "maria@exämple.de")
+	r.c.noteAccountEmail("maria", "maria@exämple.de")
 	r.pass()
 	r.pass()
 	if got := r.edgeOwners(); got != "[dana@example.com maria@exämple.de]" {

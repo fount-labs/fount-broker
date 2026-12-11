@@ -8,17 +8,22 @@ import (
 )
 
 // withTeam makes r's worker's account a team of members, as its log would
-// reduce to. A member m_x with an account has verified x@example.com,
-// whatever the list says.
+// reduce to. A member m_x with an account and no device gets d_x, and has
+// verified x@example.com from it, whatever the list says.
 func (r *sendRig) withTeam(members ...*Member) {
 	for _, m := range members {
-		if m.Account != "" && m.Account != r.w.Account {
-			r.c.noteVerifiedEmail(m.Account, strings.TrimPrefix(m.ID, "m_")+"@example.com")
+		if m.Account != "" && len(m.Devices) == 0 {
+			m.Devices = []TeamDevice{{ID: "d_" + strings.TrimPrefix(m.ID, "m_")}}
 		}
 	}
 	r.c.mu.Lock()
-	defer r.c.mu.Unlock()
 	r.c.state.Teams[r.w.Account] = &Team{ID: r.w.Account, state: &teamState{members: members}}
+	r.c.mu.Unlock()
+	for _, m := range members {
+		if m.Account != "" && m.Account != r.w.Account {
+			r.c.noteVerifiedEmail(m.Account, m.Devices[0].ID, strings.TrimPrefix(m.ID, "m_")+"@example.com")
+		}
+	}
 }
 
 // Security review 2026-11-23, finding 3: a team's admission notice goes to

@@ -44,7 +44,7 @@ func TestAnOwnersOldAddressIsDroppedAndOffTheEdge(t *testing.T) {
 	if e := r.edge.coord.Mailbox(mb.MailboxID); !slices.Equal(e.Owners, []string{"dana@example.com"}) {
 		t.Fatalf("the edge holds %v", e.Owners)
 	}
-	r.c.noteVerifiedEmail(w.Account, "dana@new.example")
+	r.c.noteAccountEmail(w.Account, "dana@new.example")
 	id := r.edge.deliver(mb, email{from: "dana@example.com", to: testWorkerAddr, subject: "Q4"})
 	r.pass()
 	if a := r.ledger(w.ID).Acted[id]; a.Outcome != outcomeDropped || a.Thread != "" {

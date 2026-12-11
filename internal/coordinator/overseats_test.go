@@ -348,7 +348,7 @@ func TestOwnersAreTheMembersWithASeat(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, a := range []string{"acme", "maria", "bob"} {
-		f.c.noteVerifiedEmail(a, a+"@firm.example")
+		f.c.noteAccountEmail(a, a+"@firm.example")
 	}
 	if got := fmt.Sprint(f.c.ownersOf(w.ID, "")); got != "[acme@firm.example bob@firm.example maria@firm.example]" {
 		t.Fatalf("owners within the seats %s", got)

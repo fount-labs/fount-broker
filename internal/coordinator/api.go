@@ -72,7 +72,7 @@ func (c *Coordinator) AccountHandler(caller Caller) http.Handler {
 	}
 	// The account's app connecting is when credits it bought may be back.
 	c.creditsCalledIn(c.callerAccounts(caller)...)
-	c.noteVerifiedEmail(caller.Account, caller.Email)
+	c.noteVerifiedEmail(caller.Account, caller.Device, caller.Email)
 	a := &api{c: c, account: caller.Account, caller: &caller}
 	mux := http.NewServeMux()
 	a.accountRoutes(mux)

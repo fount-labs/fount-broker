@@ -24,7 +24,7 @@ func TestOwnersAreTheMembersWhoReachTheWorkerByVerifiedEmail(t *testing.T) {
 	}
 	const addr = "ap@fountbox.com"
 
-	c.noteVerifiedEmail("acme", "Dana@Example.com")
+	c.noteAccountEmail("acme", "Dana@Example.com")
 	if got := fmt.Sprint(c.ownersOf(w.ID, addr)); got != "[dana@example.com]" {
 		t.Fatalf("an admin alone: %s", got)
 	}
@@ -41,9 +41,9 @@ func TestOwnersAreTheMembersWhoReachTheWorkerByVerifiedEmail(t *testing.T) {
 	if err := tt.push(admin, "acme", nil); err != nil {
 		t.Fatal(err)
 	}
-	c.noteVerifiedEmail("maria", "maria@example.com")
-	c.noteVerifiedEmail("sam", "sam@example.com")
-	c.noteVerifiedEmail("nodev", "nodev@example.com")
+	c.noteAccountEmail("maria", "maria@example.com")
+	c.noteAccountEmail("sam", "sam@example.com")
+	c.noteAccountEmail("nodev", "nodev@example.com")
 	if got := fmt.Sprint(c.ownersOf(w.ID, addr)); got != "[dana@example.com maria@example.com]" {
 		t.Fatalf("owners of w: %s", got)
 	}
@@ -52,11 +52,11 @@ func TestOwnersAreTheMembersWhoReachTheWorkerByVerifiedEmail(t *testing.T) {
 	}
 
 	// An address at the worker's own domain never owns it.
-	c.noteVerifiedEmail("maria", "maria@fountbox.com")
+	c.noteAccountEmail("maria", "maria@fountbox.com")
 	if got := fmt.Sprint(c.ownersOf(w.ID, addr)); got != "[dana@example.com]" {
 		t.Fatalf("a fountbox address: %s", got)
 	}
-	c.noteVerifiedEmail("maria", "maria@example.com")
+	c.noteAccountEmail("maria", "maria@example.com")
 
 	// Removing maria, and limiting her away, each take her off.
 	tt.update("m_maria", func(m *ListMember) { m.Workers = []string{other.ID} })
@@ -84,7 +84,7 @@ func TestASoloWorkersOwnerIsItsAccount(t *testing.T) {
 	if got := c.ownersOf(w.ID, "ap@fountbox.com"); len(got) != 0 {
 		t.Fatalf("no verified email yet: %v", got)
 	}
-	c.noteVerifiedEmail("acct_1", "dana@example.com")
+	c.noteAccountEmail("acct_1", "dana@example.com")
 	if got := fmt.Sprint(c.ownersOf(w.ID, "ap@fountbox.com")); got != "[dana@example.com]" {
 		t.Fatalf("owners %s", got)
 	}

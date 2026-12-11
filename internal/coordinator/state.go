@@ -46,9 +46,9 @@ type State struct {
 	// Credits are the accounts whose jobs wait for credits (credits.go), by
 	// account.
 	Credits map[string]*CreditsWait `json:"credits,omitempty"`
-	// AccountEmails are the verified emails accounts last connected with
-	// (accountemail.go), by account.
-	AccountEmails map[string]AccountEmail `json:"accountEmails,omitempty"`
+	// AccountEmails are the verified emails accounts' devices last connected
+	// with (accountemail.go), by account then device.
+	AccountEmails map[string]map[string]AccountEmail `json:"accountDeviceEmails,omitempty"`
 	// ProvedOwners are, by license, the owners whose signed mail has passed
 	// decide on one of the license's workers, and when first: the edge mails
 	// only an owner it has proved, and refuses a whole message with one it
