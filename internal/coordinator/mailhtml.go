@@ -21,10 +21,23 @@ import (
 // email from an agent loads nothing from elsewhere. Every element carries
 // its own style, since clients drop a <style> block (Gmail for non-Gmail
 // accounts, some Outlooks, forwarded copies) but keep inline styles.
+//
+// Markdown that an agent writes by accident shows as the text it wrote:
+// text in angle brackets ("press <Enter>") is text, a line of dashes under
+// a line ("Thanks,\n--") makes it neither a heading nor a table, an indented
+// line isn't code, and a list of only empty items ("4.") is its markers.
 
 var emailMarkdown = goldmark.New(
-	goldmark.WithExtensions(extension.GFM),
-	goldmark.WithParserOptions(parser.WithASTTransformers(util.Prioritized(inlineStyles{}, 0))),
+	goldmark.WithParser(parser.NewParser(
+		parser.WithBlockParsers(emailBlockParsers()...),
+		parser.WithInlineParsers(parser.DefaultInlineParsers()...),
+		parser.WithParagraphTransformers(parser.DefaultParagraphTransformers()...),
+	)),
+	goldmark.WithExtensions(extension.Linkify, pipeTables{}, extension.Strikethrough, extension.TaskList),
+	goldmark.WithParserOptions(parser.WithASTTransformers(
+		util.Prioritized(emptyLists{}, 100),
+		util.Prioritized(inlineStyles{}, 0),
+	)),
 	goldmark.WithRendererOptions(
 		html.WithHardWraps(),
 		renderer.WithNodeRenderers(util.Prioritized(emailNodes{}, 0)),
@@ -79,6 +92,89 @@ func emailHTML(text string) string {
 	return b.String()
 }
 
+// emailBlockParsers is parser.DefaultBlockParsers without setext headings,
+// so a heading is # only. An indented code block is parsed, so an indented
+// line is kept, and rendered as text (emailNodes).
+func emailBlockParsers() []util.PrioritizedValue {
+	return []util.PrioritizedValue{
+		util.Prioritized(parser.NewThematicBreakParser(), 200),
+		util.Prioritized(parser.NewListParser(), 300),
+		util.Prioritized(parser.NewListItemParser(), 400),
+		util.Prioritized(parser.NewCodeBlockParser(), 500),
+		util.Prioritized(parser.NewATXHeadingParser(), 600),
+		util.Prioritized(parser.NewFencedCodeBlockParser(), 700),
+		util.Prioritized(parser.NewBlockquoteParser(), 800),
+		util.Prioritized(parser.NewHTMLBlockParser(), 900),
+		util.Prioritized(parser.NewParagraphParser(), 1000),
+	}
+}
+
+// pipeTables is GFM tables whose delimiter row has a pipe. GFM also takes
+// "Thanks,\n--" as a table of one column.
+type pipeTables struct{}
+
+func (pipeTables) Extend(m goldmark.Markdown) {
+	m.Parser().AddOptions(
+		parser.WithParagraphTransformers(util.Prioritized(pipeTableParagraphs{extension.NewTableParagraphTransformer()}, 200)),
+		parser.WithASTTransformers(util.Prioritized(extension.NewTableASTTransformer(), 0)),
+	)
+	m.Renderer().AddOptions(renderer.WithNodeRenderers(util.Prioritized(extension.NewTableHTMLRenderer(), 500)))
+}
+
+type pipeTableParagraphs struct{ parser.ParagraphTransformer }
+
+func (t pipeTableParagraphs) Transform(n *ast.Paragraph, reader text.Reader, pc parser.Context) {
+	source := reader.Source()
+	lines := n.Lines()
+	for i := 1; i < lines.Len(); i++ {
+		line := lines.At(i)
+		row := bytes.TrimSpace(line.Value(source))
+		if len(row) > 0 && len(bytes.Trim(row, "-:")) == 0 {
+			return // a delimiter row with no pipe, which goldmark would take first
+		}
+	}
+	t.ParagraphTransformer.Transform(n, reader, pc)
+}
+
+// emptyLists makes a list whose items are all empty a paragraph of its
+// markers, so "4." alone is "4.", not an empty list starting at 4.
+type emptyLists struct{}
+
+func (emptyLists) Transform(doc *ast.Document, reader text.Reader, _ parser.Context) {
+	source := reader.Source()
+	var lists []*ast.List
+	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if l, ok := n.(*ast.List); ok && entering && allEmpty(l) {
+			lists = append(lists, l)
+		}
+		return ast.WalkContinue, nil
+	})
+	for _, l := range lists {
+		p := ast.NewParagraph()
+		for item := l.FirstChild(); item != nil; item = item.NextSibling() {
+			start := item.Pos()
+			end := len(source)
+			if i := bytes.IndexByte(source[start:], '\n'); i >= 0 {
+				end = start + i
+			}
+			line := text.NewSegment(start, end)
+			t := ast.NewTextSegment(line.TrimRightSpace(source))
+			t.SetSoftLineBreak(item.NextSibling() != nil)
+			p.AppendChild(p, t)
+		}
+		l.Parent().ReplaceChild(l.Parent(), l, p)
+	}
+}
+
+func allEmpty(l *ast.List) bool {
+	for item := l.FirstChild(); item != nil; item = item.NextSibling() {
+		if item.HasChildren() || item.Pos() < 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // inlineStyles sets each node's style attribute from styles.
 type inlineStyles struct{}
 
@@ -101,8 +197,10 @@ func (inlineStyles) Transform(doc *ast.Document, _ text.Reader, _ parser.Context
 	})
 }
 
-// emailNodes renders an image as its alt text, which are its children, and
-// a code block as a styled <pre>, which goldmark gives no attributes.
+// emailNodes renders an image as its alt text, which are its children, a
+// fenced code block as a styled <pre>, which goldmark gives no attributes,
+// raw HTML and an indented code block as the text they are, and a task's
+// checkbox as a character, since clients drop form fields.
 type emailNodes struct{}
 
 func (emailNodes) RegisterFuncs(r renderer.NodeRendererFuncRegisterer) {
@@ -110,7 +208,57 @@ func (emailNodes) RegisterFuncs(r renderer.NodeRendererFuncRegisterer) {
 		return ast.WalkContinue, nil
 	})
 	r.Register(ast.KindFencedCodeBlock, codeBlock)
-	r.Register(ast.KindCodeBlock, codeBlock)
+	r.Register(ast.KindCodeBlock, textBlock)
+	r.Register(ast.KindRawHTML, rawHTML)
+	r.Register(ast.KindHTMLBlock, textBlock)
+	r.Register(east.KindTaskCheckBox, taskCheckBox)
+}
+
+func rawHTML(w util.BufWriter, source []byte, n ast.Node, entering bool) (ast.WalkStatus, error) {
+	if entering {
+		segments := n.(*ast.RawHTML).Segments
+		for i := range segments.Len() {
+			segment := segments.At(i)
+			html.DefaultWriter.RawWrite(w, segment.Value(source))
+		}
+	}
+	return ast.WalkSkipChildren, nil
+}
+
+// textBlock is a paragraph of a block's lines, as text.
+func textBlock(w util.BufWriter, source []byte, n ast.Node, entering bool) (ast.WalkStatus, error) {
+	if !entering {
+		return ast.WalkContinue, nil
+	}
+	lines := n.Lines()
+	var values [][]byte
+	for i := range lines.Len() {
+		line := lines.At(i)
+		values = append(values, line.Value(source))
+	}
+	if b, ok := n.(*ast.HTMLBlock); ok && b.HasClosure() {
+		values = append(values, b.ClosureLine.Value(source))
+	}
+	_, _ = w.WriteString(`<p style="` + styles[ast.KindParagraph] + `">`)
+	for i, v := range values {
+		if i > 0 {
+			_, _ = w.WriteString("<br>\n")
+		}
+		html.DefaultWriter.RawWrite(w, bytes.TrimRight(v, " \t\r\n"))
+	}
+	_, _ = w.WriteString("</p>\n")
+	return ast.WalkSkipChildren, nil
+}
+
+func taskCheckBox(w util.BufWriter, _ []byte, n ast.Node, entering bool) (ast.WalkStatus, error) {
+	if entering {
+		box := "☐ "
+		if n.(*east.TaskCheckBox).IsChecked {
+			box = "☑ "
+		}
+		_, _ = w.WriteString(box)
+	}
+	return ast.WalkContinue, nil
 }
 
 func codeBlock(w util.BufWriter, source []byte, n ast.Node, entering bool) (ast.WalkStatus, error) {
