@@ -126,7 +126,7 @@ func (c *Coordinator) noticeAdmins(team string) []string {
 			continue
 		}
 		joined++
-		if a := c.verifiedEmail(m.Account); m.Role == RoleAdmin && a != "" {
+		if a := c.verifiedEmail(m.Account, memberDeviceIDs(m)); m.Role == RoleAdmin && a != "" {
 			out = append(out, a)
 		}
 	}
@@ -245,7 +245,7 @@ func (c *Coordinator) accountOwnerOn(workerID string) string {
 	if !ok {
 		return ""
 	}
-	a := c.verifiedEmail(w.Account)
+	a := c.emailOn(w, w.Account)
 	if a == "" || !isOwner(c.ownersLocked(workerID, ""), a) {
 		return ""
 	}

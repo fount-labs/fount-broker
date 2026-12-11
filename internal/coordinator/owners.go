@@ -122,7 +122,7 @@ func (c *Coordinator) derivedOwnersLocked(workerID, address string) ([]string, e
 	}
 	var out []string
 	for _, a := range accounts {
-		addr := c.verifiedEmail(a)
+		addr := c.emailOn(w, a)
 		if addr == "" || slices.Contains(out, addr) || strings.EqualFold(domainOf(addr), domainOf(address)) {
 			continue
 		}

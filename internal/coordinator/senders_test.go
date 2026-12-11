@@ -171,7 +171,7 @@ func TestSendersGoToTheEdgeMarked(t *testing.T) {
 
 	// lee's address becoming the account's own: sent as an owner, unmarked;
 	// and back.
-	r.c.noteVerifiedEmail(w.Account, "lee@client.example")
+	r.c.noteAccountEmail(w.Account, "lee@client.example")
 	if res := r.setSenders(w.ID, "op_s2", 1, "lee@client.example"); !res.OK {
 		t.Fatalf("setSenders: %+v", res)
 	}
@@ -179,7 +179,7 @@ func TestSendersGoToTheEdgeMarked(t *testing.T) {
 	if e := r.edge.coord.Mailbox(mb.MailboxID); fmt.Sprint(e.Owners) != "[lee@client.example]" || len(e.Senders) != 0 {
 		t.Fatalf("edge holds %v senders %v", e.Owners, e.Senders)
 	}
-	r.c.noteVerifiedEmail(w.Account, "dana@example.com")
+	r.c.noteAccountEmail(w.Account, "dana@example.com")
 	r.pass()
 	if e := r.edge.coord.Mailbox(mb.MailboxID); fmt.Sprint(e.Owners) != "[dana@example.com lee@client.example]" || fmt.Sprint(e.Senders) != "[lee@client.example]" {
 		t.Fatalf("edge holds %v senders %v", e.Owners, e.Senders)

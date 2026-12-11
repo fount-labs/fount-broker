@@ -150,13 +150,13 @@ func (r *mailRig) teamWorker(team, address string) (Worker, Mailbox) {
 	if err := r.c.SetMailbox(w.ID, mb); err != nil {
 		r.t.Fatal(err)
 	}
-	r.c.noteVerifiedEmail("acct_1", "dana@example.com")
 	r.c.mu.Lock()
 	r.c.state.Workers[w.ID].Team = team
 	if r.c.state.Teams[team] == nil {
-		r.c.state.Teams[team] = &Team{ID: team, state: &teamState{members: []*Member{{ID: "m_dana", Account: "acct_1", Role: RoleAdmin, Devices: []TeamDevice{{}}}}}}
+		r.c.state.Teams[team] = &Team{ID: team, state: &teamState{members: []*Member{{ID: "m_dana", Account: "acct_1", Role: RoleAdmin, Devices: []TeamDevice{{ID: "d_dana"}}}}}}
 	}
 	r.c.mu.Unlock()
+	r.c.noteVerifiedEmail("acct_1", "d_dana", "dana@example.com")
 	w, _ = r.c.Worker(w.ID)
 	return w, mb
 }

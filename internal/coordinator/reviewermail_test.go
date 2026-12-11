@@ -49,7 +49,7 @@ func newTeamMailRigOwned(t *testing.T, mode, owner string) *teamMailRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.c.noteVerifiedEmail("acme", "dana@example.com")
+	r.c.noteAccountEmail("acme", "dana@example.com")
 	mb := newMailbox(t, testWorkerAddr)
 	r.edge.register(mb)
 	if err := r.c.SetMailbox(w.ID, mb); err != nil {
@@ -67,7 +67,7 @@ func newTeamMailRigOwned(t *testing.T, mode, owner string) *teamMailRig {
 // email is maria@example.com, whatever the list says.
 func (r *teamMailRig) join() {
 	r.t.Helper()
-	r.c.noteVerifiedEmail("maria", "maria@example.com")
+	r.c.noteVerifiedEmail("maria", r.reviewer.caller("maria").Device, "maria@example.com")
 	r.tt.set("m_reviewer", "maria", RoleReviewer, r.reviewer)
 	r.tt.update("m_reviewer", func(m *ListMember) { m.Email = "maria@list.example" })
 	if err := r.tt.push(r.owner, "acme", nil); err != nil {
@@ -163,8 +163,9 @@ func TestTheNewOwnerCapHoldsANewOwnerBack(t *testing.T) {
 	r.pass()
 	r.edge.coord.LimitNewOwners(1)
 	r.join()
-	r.c.noteVerifiedEmail("sam", "sam@example.com")
-	r.tt.set("m_sam", "sam", RoleReviewer, newTestDevice(t))
+	sam := newTestDevice(t)
+	r.c.noteVerifiedEmail("sam", sam.caller("sam").Device, "sam@example.com")
+	r.tt.set("m_sam", "sam", RoleReviewer, sam)
 	if err := r.tt.push(r.owner, "acme", nil); err != nil {
 		t.Fatal(err)
 	}

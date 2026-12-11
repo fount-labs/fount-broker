@@ -581,7 +581,7 @@ func (r *mailRig) worker() (Worker, Mailbox) {
 	}
 	mb := newMailbox(r.t, testWorkerAddr)
 	r.edge.register(mb)
-	r.c.noteVerifiedEmail(w.Account, "dana@example.com")
+	r.c.noteAccountEmail(w.Account, "dana@example.com")
 	if err := r.c.SetMailbox(w.ID, mb); err != nil {
 		r.t.Fatal(err)
 	}
