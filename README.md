@@ -487,6 +487,7 @@ router and web-search enclave) against
 go install github.com/fount-labs/fount-broker/cmd/fount-verify@latest
 fount-verify          # a few seconds
 fount-verify --json
+fount-verify --only links   # one part: enclaves, config, links, trusted, or tinfoil
 ```
 
 For each enclave it verifies a fresh attestation with `tinfoil-go`'s V3

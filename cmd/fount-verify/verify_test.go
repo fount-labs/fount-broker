@@ -301,3 +301,24 @@ func TestManifestRejectsBadEntries(t *testing.T) {
 		}
 	}
 }
+
+func TestOnlyKeepsOnePart(t *testing.T) {
+	m := testManifest(t)
+	r := &report{}
+	r.add(secEnclaves, pass, "tinfoil-router", "attested")
+	r.add(secEnclaves, fail, "edge", "stale")
+	r.add(secLinks, pass, "app broker → tinfoil-router", "pinned")
+	r.add(secLinks, pass, "app broker → edge", "pinned")
+
+	want, err := onlyFilter("tinfoil", m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.keep(want)
+	if len(r.Results) != 2 || r.failed() {
+		t.Fatalf("--only tinfoil kept %v", r.Results)
+	}
+	if _, err := onlyFilter("everything", m); err == nil {
+		t.Fatal("an unknown --only was accepted")
+	}
+}

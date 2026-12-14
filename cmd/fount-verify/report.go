@@ -58,6 +58,18 @@ func (r *report) check(sec section, subject, ok string, err error) {
 	r.add(sec, pass, subject, "%s", ok)
 }
 
+// keep drops every result for which want is false, so a run can print one
+// part of the report; the exit code then follows what's printed.
+func (r *report) keep(want func(result) bool) {
+	kept := r.Results[:0]
+	for _, res := range r.Results {
+		if want(res) {
+			kept = append(kept, res)
+		}
+	}
+	r.Results = kept
+}
+
 func (r *report) count(st status) int {
 	n := 0
 	for _, res := range r.Results {

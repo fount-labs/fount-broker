@@ -28,6 +28,7 @@ func main() {
 	asJSON := flag.Bool("json", false, "print the results as JSON")
 	manifestFile := flag.String("manifest", "", "check against this manifest instead of the built-in one")
 	timeout := flag.Duration("timeout", 3*time.Minute, "give up after this long")
+	only := flag.String("only", "", "print one part: enclaves, config, links, trusted, or tinfoil (Tinfoil's enclaves and the app's pins to them)")
 	flag.Parse()
 
 	raw, source := builtinManifest, "built in"
@@ -50,6 +51,12 @@ func main() {
 		os.Exit(2)
 	}
 
+	want, err := onlyFilter(*only, m)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "fount-verify:", err)
+		os.Exit(2)
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 	r := &report{
@@ -57,6 +64,9 @@ func main() {
 		Manifest: fmt.Sprintf("v%d, %s (%s)", m.Version, m.Updated, source),
 	}
 	run(ctx, r, m, v, time.Now())
+	if want != nil {
+		r.keep(want)
+	}
 
 	if *asJSON {
 		if err := r.writeJSON(os.Stdout); err != nil {
@@ -69,6 +79,26 @@ func main() {
 	if r.failed() {
 		os.Exit(1)
 	}
+}
+
+// onlyFilter is --only's result filter, nil for the whole report.
+func onlyFilter(only string, m *manifest) (func(result) bool, error) {
+	bySection := map[string]section{"enclaves": secEnclaves, "config": secConfig, "links": secLinks, "trusted": secTrusted}
+	switch {
+	case only == "":
+		return nil, nil
+	case bySection[only] != "":
+		sec := bySection[only]
+		return func(res result) bool { return res.Section == sec }, nil
+	case only == "tinfoil":
+		subjects := map[string]bool{}
+		for _, s := range m.ofKind("tinfoil") {
+			subjects[s.Name] = true
+			subjects["app broker → "+s.Name] = true
+		}
+		return func(res result) bool { return subjects[res.Subject] }, nil
+	}
+	return nil, fmt.Errorf("--only %q: want enclaves, config, links, trusted or tinfoil", only)
 }
 
 func buildVersion() string {
