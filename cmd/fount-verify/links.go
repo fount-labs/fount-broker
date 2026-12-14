@@ -96,9 +96,9 @@ func appPins(r *report, m *manifest) {
 	for _, s := range m.ofKind("tinfoil") {
 		switch s.Repo {
 		case policy.TinfoilRouterRepo:
-			pins = append(pins, pin{"app broker → router", "", policy.TinfoilRouterRepo, s.Name, ""})
+			pins = append(pins, pin{"app broker → " + s.Name, "", policy.TinfoilRouterRepo, s.Name, ""})
 		case policy.TinfoilWebSearchRepo:
-			pins = append(pins, pin{"app broker → websearch", policy.TinfoilWebSearchHost, policy.TinfoilWebSearchRepo, s.Name, ""})
+			pins = append(pins, pin{"app broker → " + s.Name, policy.TinfoilWebSearchHost, policy.TinfoilWebSearchRepo, s.Name, ""})
 		}
 	}
 	for _, p := range pins {
