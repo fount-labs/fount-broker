@@ -608,7 +608,11 @@ func mailConfig(on bool, host, repo, authority, keyMode, dir string, gen mail.Ge
 	if host != policy.MailEdgeHost || repo != policy.MailEdgeRepo {
 		log.Printf("mail: the edge is %s, built from %s", host, repo)
 	}
-	cfg := coordinator.MailConfig{Service: mail.New(route.NewMailEdgeAt(host, repo), coordinator.NoLocalCheck{}), Send: true}
+	edge := route.NewMailEdgeAt(host, repo)
+	if host == policy.MailEdgeHost && repo == policy.MailEdgeRepo {
+		edge = route.NewMailEdge()
+	}
+	cfg := coordinator.MailConfig{Service: mail.New(edge, coordinator.NoLocalCheck{}), Send: true}
 	if gen != nil {
 		// Mail runs under this process's generation, from the Cloud vault
 		// or the dev vault, the one backups count under.

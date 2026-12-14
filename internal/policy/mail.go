@@ -9,6 +9,10 @@ import "regexp"
 const (
 	MailEdgeHost = "edge.fount.containers.tinfoil.dev"
 	MailEdgeRepo = "fount-labs/fount-mail-edge"
+	// MailEdgeMinTag is the oldest release of MailEdgeRepo the broker and the
+	// coordinator take. v0.15.0 is the first whose COORDINATOR_AUTHORITY_KEY is
+	// the Cloud vault pair's rather than the test coordinator's dev key.
+	MailEdgeMinTag = "v0.15.0"
 	// MailSignKeyID is the attested key the edge signs stored messages with.
 	MailSignKeyID = "mail-sign"
 )
