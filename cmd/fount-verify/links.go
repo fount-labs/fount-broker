@@ -84,20 +84,21 @@ func links(r *report, m *manifest, o observed) {
 }
 
 // appPins: the broker this verifier is built from pins the same enclaves the
-// manifest names. A pin with no release floor accepts any release of the
-// repository, old ones with fixed holes included.
+// manifest names, each with a release floor at least the manifest's: a pin
+// with no floor accepts any release of the repository, old ones with fixed
+// holes included.
 func appPins(r *report, m *manifest) {
-	type pin struct{ subject, host, repo, kind string }
+	type pin struct{ subject, host, repo, kind, minTag string }
 	pins := []pin{
-		{"app broker → edge", policy.MailEdgeHost, policy.MailEdgeRepo, "mail-edge"},
-		{"app broker → coordinator", strings.TrimPrefix(policy.CoordinatorOrigin, "https://"), policy.CoordinatorRepo, "coordinator"},
+		{"app broker → edge", policy.MailEdgeHost, policy.MailEdgeRepo, "mail-edge", policy.MailEdgeMinTag},
+		{"app broker → coordinator", strings.TrimPrefix(policy.CoordinatorOrigin, "https://"), policy.CoordinatorRepo, "coordinator", policy.CoordinatorMinTag},
 	}
 	for _, s := range m.ofKind("tinfoil") {
 		switch s.Repo {
 		case policy.TinfoilRouterRepo:
-			pins = append(pins, pin{"app broker → router", "", policy.TinfoilRouterRepo, s.Name})
+			pins = append(pins, pin{"app broker → router", "", policy.TinfoilRouterRepo, s.Name, ""})
 		case policy.TinfoilWebSearchRepo:
-			pins = append(pins, pin{"app broker → websearch", policy.TinfoilWebSearchHost, policy.TinfoilWebSearchRepo, s.Name})
+			pins = append(pins, pin{"app broker → websearch", policy.TinfoilWebSearchHost, policy.TinfoilWebSearchRepo, s.Name, ""})
 		}
 	}
 	for _, p := range pins {
@@ -119,7 +120,7 @@ func appPins(r *report, m *manifest) {
 		}
 		r.check(secLinks, p.subject, "internal/policy pins "+spec.Repo+" = manifest", err)
 		if spec.Kind != "tinfoil" {
-			r.add(secLinks, fail, p.subject, "no release floor in internal/policy: the app accepts any release of %s; the manifest's floor is %s", spec.Repo, spec.MinTag)
+			r.check(secLinks, p.subject, "internal/policy's release floor "+p.minTag+" ≥ the manifest's "+spec.MinTag, atLeast("release floor in internal/policy", p.minTag, spec.MinTag))
 		}
 	}
 }

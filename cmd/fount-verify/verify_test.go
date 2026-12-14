@@ -87,11 +87,11 @@ func failures(r *report) []string {
 	return out
 }
 
-// The known prod gaps (verify-cli.md §7): the mail vaults' EDGE_MIN_TAG is
-// v0.1.0, and the app's pins have no release floor.
+// The known gap in the fixture (verify-cli.md §7): mail vault v0.2.1's
+// EDGE_MIN_TAG is v0.1.0. v0.2.2 raised it; the app's floors came in broker
+// v0.12.0.
 func knownGap(f string) bool {
-	return strings.Contains(f, "EDGE_MIN_TAG is v0.1.0, below the manifest's floor v0.15.0") ||
-		strings.Contains(f, "no release floor in internal/policy")
+	return strings.Contains(f, "EDGE_MIN_TAG is v0.1.0, below the manifest's floor v0.15.0")
 }
 
 func TestProdPassesButForKnownGaps(t *testing.T) {
@@ -112,8 +112,8 @@ func TestProdPassesButForKnownGaps(t *testing.T) {
 		}
 		gaps++
 	}
-	if gaps != 4 {
-		t.Errorf("%d known-gap FAILs, want 4 (two vaults, two app pins)", gaps)
+	if gaps != 2 {
+		t.Errorf("%d known-gap FAILs, want 2 (two vaults)", gaps)
 	}
 	if r.count(pass) < 80 {
 		t.Errorf("only %d PASS lines", r.count(pass))
