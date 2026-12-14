@@ -13,6 +13,7 @@ import (
 
 	tinfoil "github.com/tinfoilsh/tinfoil-go"
 	"github.com/tinfoilsh/tinfoil-go/verify"
+	"golang.org/x/mod/semver"
 
 	"github.com/fount-labs/fount-broker/internal/policy"
 )
@@ -173,6 +174,31 @@ func checkRepo(want string) func(*verify.Verification) error {
 		}
 		return nil
 	}
+}
+
+// checkRelease is checkRepo that also refuses a release older than min, or
+// untagged; min "" takes any release.
+func checkRelease(want, min string) func(*verify.Verification) error {
+	repo := checkRepo(want)
+	return func(v *verify.Verification) error {
+		if err := repo(v); err != nil {
+			return err
+		}
+		return releaseAtLeast(v.CodeTag(), min)
+	}
+}
+
+// releaseAtLeast is nil when min is "" or tag is a release no older than min.
+func releaseAtLeast(tag, min string) error {
+	switch {
+	case min == "":
+		return nil
+	case tag == "" || !semver.IsValid(tag):
+		return fmt.Errorf("enclave runs %.80q, not a release tag, and at least %s is required", tag, min)
+	case semver.Compare(tag, min) < 0:
+		return fmt.Errorf("enclave runs %s, older than the %s required", tag, min)
+	}
+	return nil
 }
 
 func (t *Tinfoil) current(ctx context.Context) (enclave, error) {

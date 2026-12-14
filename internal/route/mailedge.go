@@ -23,17 +23,22 @@ import (
 // broker knows a boot's key came from the enclave and not from storage.
 type MailEdge struct {
 	host, repo string
+	// minTag is the oldest release taken; none when empty.
+	minTag string
 
 	mu     sync.Mutex
 	client *tinfoil.EnclaveHTTPClient
 }
 
-// NewMailEdge is Fount Mail's edge, policy.MailEdgeHost built from
-// policy.MailEdgeRepo.
-func NewMailEdge() *MailEdge { return NewMailEdgeAt(policy.MailEdgeHost, policy.MailEdgeRepo) }
+// NewMailEdge is Fount Mail's edge, policy.MailEdgeHost built from a release
+// of policy.MailEdgeRepo no older than policy.MailEdgeMinTag.
+func NewMailEdge() *MailEdge {
+	return &MailEdge{host: policy.MailEdgeHost, repo: policy.MailEdgeRepo, minTag: policy.MailEdgeMinTag}
+}
 
 // NewMailEdgeAt is the edge at host, which must be built from repo, such as
-// the dev edge.
+// the dev edge. It takes any release: dev edges aren't tagged in step with
+// production's.
 func NewMailEdgeAt(host, repo string) *MailEdge { return &MailEdge{host: host, repo: repo} }
 
 func (m *MailEdge) current(ctx context.Context) (*tinfoil.EnclaveHTTPClient, error) {
@@ -44,7 +49,7 @@ func (m *MailEdge) current(ctx context.Context) (*tinfoil.EnclaveHTTPClient, err
 	}
 	c, err := tinfoil.NewEnclaveHTTPClient(ctx, m.host, tinfoil.Pin{Repo: m.repo}, &tinfoil.EnclaveOptions{
 		TransportMode:     tinfoil.TransportModeTLS,
-		VerificationCheck: checkRepo(m.repo),
+		VerificationCheck: checkRelease(m.repo, m.minTag),
 	})
 	if err != nil {
 		return nil, classify(err)

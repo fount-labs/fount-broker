@@ -265,3 +265,28 @@ func TestEachRouteHasItsOwnSecretWhenNoneIsSet(t *testing.T) {
 		t.Fatal("replaced a set secret")
 	}
 }
+
+// The edge's floor (policy.MailEdgeMinTag): a release below it, or no
+// release tag at all, is refused; no floor takes any.
+func TestReleaseAtLeast(t *testing.T) {
+	for tag, ok := range map[string]bool{"v0.15.0": true, "v0.15.1": true, "v1.0.0": true, "v0.14.0": false, "v0.15.0-rc.1": false, "": false, "main": false} {
+		if err := releaseAtLeast(tag, "v0.15.0"); ok != (err == nil) {
+			t.Errorf("%q: %v", tag, err)
+		}
+	}
+	if err := releaseAtLeast("", ""); err != nil {
+		t.Errorf("no floor refused an untagged release: %v", err)
+	}
+	if err := checkRelease(policy.MailEdgeRepo, policy.MailEdgeMinTag)(&verify.Verification{}); err == nil {
+		t.Error("an unverified edge passed")
+	}
+}
+
+func TestNewMailEdgeCarriesTheFloor(t *testing.T) {
+	if e := NewMailEdge(); e.minTag != policy.MailEdgeMinTag || e.repo != policy.MailEdgeRepo {
+		t.Fatalf("NewMailEdge: repo %q, floor %q", e.repo, e.minTag)
+	}
+	if e := NewMailEdgeAt("edge-dev.example", "fount-labs/fount-mail-edge-dev"); e.minTag != "" {
+		t.Fatalf("a dev edge got the production floor %q", e.minTag)
+	}
+}

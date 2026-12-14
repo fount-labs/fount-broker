@@ -120,6 +120,7 @@ import (
 
 	"github.com/fount-labs/fount-broker/internal/channel"
 	"github.com/fount-labs/fount-broker/internal/coordinator"
+	"github.com/fount-labs/fount-broker/internal/egress"
 	"github.com/fount-labs/fount-broker/internal/healthcheck"
 	"github.com/fount-labs/fount-broker/internal/infraent"
 	"github.com/fount-labs/fount-broker/internal/jobcred"
@@ -133,6 +134,9 @@ import (
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
 	log.SetPrefix("fount-coordinator: ")
+	if err := egress.Lock(); err != nil {
+		log.Fatal(err)
+	}
 	if len(os.Args) > 1 && os.Args[1] == "health" {
 		url := "http://127.0.0.1:8790/health"
 		if len(os.Args) > 2 {
@@ -608,7 +612,11 @@ func mailConfig(on bool, host, repo, authority, keyMode, dir string, gen mail.Ge
 	if host != policy.MailEdgeHost || repo != policy.MailEdgeRepo {
 		log.Printf("mail: the edge is %s, built from %s", host, repo)
 	}
-	cfg := coordinator.MailConfig{Service: mail.New(route.NewMailEdgeAt(host, repo), coordinator.NoLocalCheck{}), Send: true}
+	edge := route.NewMailEdgeAt(host, repo)
+	if host == policy.MailEdgeHost && repo == policy.MailEdgeRepo {
+		edge = route.NewMailEdge()
+	}
+	cfg := coordinator.MailConfig{Service: mail.New(edge, coordinator.NoLocalCheck{}), Send: true}
 	if gen != nil {
 		// Mail runs under this process's generation, from the Cloud vault
 		// or the dev vault, the one backups count under.

@@ -53,3 +53,27 @@ func TestAMinimumReleaseMustBeAFullTag(t *testing.T) {
 		t.Fatalf("an unattested side took a minimum: %v", err)
 	}
 }
+
+// MinTag, the wrapper Desktop's broker puts on the coordinator's checker.
+func TestMinTagWrapsAKeyChecker(t *testing.T) {
+	for tag, ok := range map[string]bool{"v0.1.0": true, "v0.2.0": true, "v0.0.9": false, "v0.1.0-rc.1": false, "": false} {
+		stub := func(doc, nonce []byte) (Endorsement, error) {
+			return Endorsement{Release: Release{Repo: "fount-labs/fount-cloud", Tag: tag}}, nil
+		}
+		check, err := MinTag(stub, "v0.1.0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := check(nil, nil); ok != (err == nil) {
+			t.Errorf("%q: %v", tag, err)
+		}
+	}
+	failing := func(doc, nonce []byte) (Endorsement, error) { return Endorsement{}, errors.New("bad document") }
+	check, _ := MinTag(failing, "v0.1.0")
+	if _, err := check(nil, nil); err == nil || err.Error() != "bad document" {
+		t.Errorf("the inner checker's error was lost: %v", err)
+	}
+	if _, err := MinTag(failing, "v1"); err == nil {
+		t.Error("a short minimum was taken")
+	}
+}
