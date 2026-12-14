@@ -96,9 +96,9 @@ func replyMessageID(token string) string {
 	return "<fm." + strings.Repeat("0", 26) + "." + token + "@fountbox.com>"
 }
 
-// Proton signs neither In-Reply-To nor References: its reply runs, but on
-// a new thread, never joined through them.
-func TestProtonMailRunsButDoesntJoinAThreadThroughUnsignedHeaders(t *testing.T) {
+// Proton signs neither In-Reply-To nor References: its reply joins the
+// thread through them all the same, but they aren't kept for replying.
+func TestProtonReplyJoinsItsThreadThroughUnsignedHeaders(t *testing.T) {
 	r := newMailRig(t, MailConfig{})
 	w, mb := r.worker()
 	first := r.edge.deliver(mb, email{from: "dana@example.com", to: testWorkerAddr, subject: "Q3"})
@@ -115,18 +115,54 @@ func TestProtonMailRunsButDoesntJoinAThreadThroughUnsignedHeaders(t *testing.T) 
 		inReplyTo: parent, references: parent, edit: loosely(-60, "in-reply-to", "references", "content-type", "mime-version")})
 	r.pass()
 	a := r.ledger(w.ID).Acted[proton]
-	if a.Outcome != outcomeJob || a.Thread == th.ID || a.Verdict != "request" {
+	if a.Outcome != outcomeJob || a.Thread != th.ID || a.Verdict != verdictThreadReply {
 		t.Fatalf("proton reply: %+v", a)
 	}
-	nt, _ := r.c.thread(anyDevice, w.ID, a.Thread)
-	if m := mailEntries(nt); len(m) != 1 || m[0].InReplyTo != "" || m[0].References != "" {
-		t.Fatalf("its unsigned thread headers were kept: %+v", m)
+	nt, _ := r.c.thread(anyDevice, w.ID, th.ID)
+	m := mailEntries(nt)
+	if last := m[len(m)-1]; last.EdgeID != proton || last.InReplyTo != "" || last.References != "" {
+		t.Fatalf("its unsigned thread headers were kept: %+v", last)
 	}
+}
 
-	signed := r.edge.deliver(mb, email{from: "dana@example.com", to: testWorkerAddr, subject: "Re: Q3", messageID: "<g1@example.com>", inReplyTo: parent, references: parent})
+// m365 is Microsoft 365's shape for mail in a conversation: To, Cc,
+// In-Reply-To and References unsigned, Message-ID signed.
+func m365() func(map[string]any) {
+	return loosely(-60, "to", "cc", "in-reply-to", "references")
+}
+
+// Mail the agent is copied on is kept as context, and the conversation's
+// later emails, copied or sent to it, join the same thread through the
+// Message-IDs they answer, signed or not. An email answering none starts a
+// thread of its own.
+func TestCopiedConversationIsOneThread(t *testing.T) {
+	r := newMailRig(t, MailConfig{})
+	w, mb := r.worker()
+	copied := r.edge.deliver(mb, email{from: "dana@example.com", to: "lee@client.example", cc: []string{testWorkerAddr}, recipient: testWorkerAddr,
+		subject: "Acme terms", messageID: "<c1@example.com>", edit: m365()})
 	r.pass()
-	if a := r.ledger(w.ID).Acted[signed]; a.Thread != th.ID || a.Verdict != verdictThreadReply {
-		t.Fatalf("a signed In-Reply-To joins the thread: %+v", a)
+	again := r.edge.deliver(mb, email{from: "dana@example.com", to: "lee@client.example", cc: []string{testWorkerAddr}, recipient: testWorkerAddr,
+		subject: "RE: [EXTERNAL] Acme terms", messageID: "<c2@example.com>", inReplyTo: "<c2-client@client.example>",
+		references: "<c1@example.com> <c2-client@client.example>", edit: m365()})
+	r.pass()
+	ask := r.edge.deliver(mb, email{from: "dana@example.com", to: testWorkerAddr, subject: "Draft the letter", messageID: "<c3@example.com>",
+		inReplyTo: "<c2@example.com>", references: "<c1@example.com> <c2-client@client.example> <c2@example.com>", edit: m365()})
+	r.pass()
+	fresh := r.edge.deliver(mb, email{from: "dana@example.com", to: testWorkerAddr, subject: "Acme letter", messageID: "<c4@example.com>", edit: m365()})
+	r.pass()
+	l := r.ledger(w.ID)
+	th := l.Acted[copied].Thread
+	if a := l.Acted[copied]; a.Outcome != outcomeContext || th == "" {
+		t.Fatalf("copied: %+v", a)
+	}
+	if a := l.Acted[again]; a.Outcome != outcomeContext || a.Thread != th {
+		t.Fatalf("copied again, through References: %+v", a)
+	}
+	if a := l.Acted[ask]; a.Outcome != outcomeJob || a.Thread != th || a.Verdict != "request" {
+		t.Fatalf("the request answering it: %+v", a)
+	}
+	if a := l.Acted[fresh]; a.Outcome != outcomeJob || a.Thread == th {
+		t.Fatalf("an email answering nothing: %+v", a)
 	}
 }
 

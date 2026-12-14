@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/base32"
 	"encoding/hex"
-	"slices"
 	"strings"
 )
 
@@ -41,15 +40,15 @@ const (
 
 var replyB32 = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
 
-// ReplyToken is what get found in the recipient's +tag or the reply's signed
+// ReplyToken is what get found in the recipient's +tag or the reply's
 // In-Reply-To and References: the thread handle when the token is this
 // address's, or why it isn't.
 type ReplyToken struct {
 	Handle string `json:"handle,omitempty"`
 	Error  string `json:"error,omitempty"`
 	// Header is the field the token came from, "in-reply-to" or
-	// "references", or empty for the recipient's +tag. The coordinator drops a
-	// token from a field the signature that counts leaves unsigned.
+	// "references", or empty for the recipient's +tag. The coordinator logs a
+	// thread joined through a field the signature that counts leaves unsigned.
 	Header string `json:"-"`
 }
 
@@ -130,10 +129,12 @@ func checkToken(k *Keys, tag string) *ReplyToken {
 const replyIDRandomLen = 26
 
 // CheckReplyTokenHeaders reads the tokens in the Message-IDs a reply answers:
-// the In-Reply-To and References the sender check read. It uses each only when
-// the signature that counts (threadSigner) signs it, since a header anyone
-// could have typed proves nothing. domain is the mail domain, from the
-// envelope recipient.
+// the In-Reply-To and References the sender check read, signed or not
+// (Microsoft 365 and Proton sign neither). Mail that reaches a thread is an
+// owner's signed mail all the same, so an unsigned header can only move it
+// onto another of its agent's threads, whose replies go to owners. Header is
+// the field the token came from. domain is the mail domain, from the envelope
+// recipient.
 //
 // When the passing tokens name several threads, the parent's wins: an
 // In-Reply-To token, else the last References one. It returns nil when there
@@ -143,17 +144,13 @@ func CheckReplyTokenHeaders(k *Keys, check *EdgeCheck, domain string) *ReplyToke
 	if check == nil {
 		return nil
 	}
-	sig := threadSigner(check)
-	if sig == nil {
+	if threadSigner(check) == nil {
 		return nil
 	}
 	var first *ReplyToken
 	var parent, last string
 	fields := []string{"in-reply-to", "references"}
 	for i, value := range []string{check.Headers.InReplyTo, check.Headers.References} {
-		if slices.Contains(sig.Unsigned, fields[i]) {
-			continue
-		}
 		for _, id := range msgIDs(value) {
 			tag, ok := replyIDToken(id, domain)
 			if !ok {
@@ -184,8 +181,8 @@ func CheckReplyTokenHeaders(k *Keys, check *EdgeCheck, domain string) *ReplyToke
 
 // threadSigner is the signature that counts for threading: the first passing
 // one that is Aligned, or signs the sender's identity with the From domain's
-// d= (the edge's Identity, for mail whose To isn't signed). Its Unsigned says
-// which of In-Reply-To and References may be read. Nil when there's none.
+// d= (the edge's Identity, for mail whose To isn't signed). Nil when there's
+// none, and then the headers' tokens aren't read.
 func threadSigner(c *EdgeCheck) *EdgeSignature {
 	for i, s := range c.DKIM {
 		if s.Result != "pass" {
@@ -197,6 +194,9 @@ func threadSigner(c *EdgeCheck) *EdgeSignature {
 	}
 	return nil
 }
+
+// MessageIDs are the ids in a msg-id list, as msgIDs reads them.
+func MessageIDs(s string) []string { return msgIDs(s) }
 
 // msgIDs are the ids in a msg-id list: what's inside each <…>, or the pieces
 // between whitespace and commas when there are no brackets (message-format.md

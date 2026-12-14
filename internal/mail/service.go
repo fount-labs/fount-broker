@@ -205,7 +205,7 @@ type Message struct {
 	Quarantined bool `json:"quarantined"`
 	// ReplyToken is the thread token the message carries, checked against this
 	// address's key: the envelope recipient's +tag, else a token Message-ID in
-	// the signed In-Reply-To or References (CheckReplyTokenHeaders). A +tag's
+	// the In-Reply-To or References (CheckReplyTokenHeaders). A +tag's
 	// handle wins over the headers', and a headers' handle over a +tag's
 	// error. Absent when it carries neither.
 	ReplyToken *ReplyToken `json:"reply_token,omitempty"`

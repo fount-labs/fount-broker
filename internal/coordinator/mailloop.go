@@ -632,7 +632,7 @@ func asMail(msg *mail.Message) *Mail {
 // waits.
 func (c *Coordinator) intakeMail(ctx context.Context, workerID string, msg *mail.Message) (intook, error) {
 	var req IntakeRequest
-	if tok := threadToken(msg); tok != nil && tok.Handle != "" {
+	if tok := msg.ReplyToken; tok != nil && tok.Handle != "" {
 		req.ReplyHandle = tok.Handle
 		sender := ""
 		if check := checkOf(msg); check != nil {
@@ -740,20 +740,6 @@ func dropped(d decide.Decision, field string) bool {
 	return slices.Contains(d.Unsigned, field)
 }
 
-// threadToken is the message's reply token, unless it came from an
-// In-Reply-To or References the signature that counts leaves unsigned: then
-// the email starts a new thread.
-func threadToken(msg *mail.Message) *mail.ReplyToken {
-	tok := msg.ReplyToken
-	if tok == nil || tok.Header == "" {
-		return tok
-	}
-	if unsigned, ok := decide.Unsigned(msg.SenderCheck, ""); !ok || slices.Contains(unsigned, tok.Header) {
-		return nil
-	}
-	return tok
-}
-
 // checkOf is the edge's check, or nil when there's none to read.
 func checkOf(msg *mail.Message) *mail.EdgeCheck {
 	if msg.SenderCheckError != "" || len(msg.SenderCheck) == 0 {
@@ -835,7 +821,7 @@ func (c *Coordinator) place(t *Tree, workerID string, mb *Mailbox, s *MailSettin
 
 	var th *threadRecord
 	verdict, reason := string(d.Verdict), d.Reason
-	if tok := threadToken(msg); tok != nil && tok.Handle != "" {
+	if tok := msg.ReplyToken; tok != nil && tok.Handle != "" {
 		h, err := loadHandles(t)
 		if err != nil {
 			return act, err
@@ -850,6 +836,19 @@ func (c *Coordinator) place(t *Tree, workerID string, mb *Mailbox, s *MailSettin
 				// were on it: they are now.
 				verdict = verdictThreadReply
 			}
+			if th != nil && tok.Header != "" && dropped(d, tok.Header) {
+				log.Printf("worker %s: mail %s joined thread %s through an unsigned %s", workerID, msg.ID, th.ID, tok.Header)
+			}
+		}
+	}
+	if th == nil && check != nil {
+		// No token: the conversation an email it already has answers, such
+		// as one it was copied on.
+		if th, err = conversationThread(t, check.Headers.InReplyTo, check.Headers.References); err != nil {
+			return act, err
+		}
+		if th != nil && (dropped(d, "in-reply-to") || dropped(d, "references")) {
+			log.Printf("worker %s: mail %s joined thread %s through an unsigned In-Reply-To or References", workerID, msg.ID, th.ID)
 		}
 	}
 	if th == nil {
@@ -949,6 +948,9 @@ func (c *Coordinator) place(t *Tree, workerID string, mb *Mailbox, s *MailSettin
 	}
 	th.finish(rev, now)
 	if err := saveThread(t, th); err != nil {
+		return act, err
+	}
+	if err := noteMessageID(t, entry.MessageID, th.ID); err != nil {
 		return act, err
 	}
 	act.Thread, act.Entry, act.Verdict, act.Reason = th.ID, id, verdict, entry.Reason
