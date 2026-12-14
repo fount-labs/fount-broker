@@ -1,0 +1,129 @@
+# A Fount Cloud PRODUCTION runner enclave: the pool runner `runner-pool` and
+# the team runners `runner-prod-tm-<24 hex>` that prod fount-infra's team-runner
+# Lambda starts. The prod coordinator (fount-labs/fount-cloud) pins this
+# repository with FOUNT_RUNNER_REPO: it sends a job only to an enclave measured
+# from a release here. The images and the broker's code:
+# github.com/fount-labs/fount-broker.
+#
+# Real data. Its broker is the release build (`broker`, not `broker-dev`), so
+# the proxy and the license API are compiled in (fount-broker
+# internal/policy/policy.go, https://proxy.fount.sh/proxy/) and no environment
+# variable can point them elsewhere. It takes jobs only from releases of
+# fount-labs/fount-cloud.
+#
+# DRAFT. Each value not known yet carries a TODO marker naming work G. The
+# release check greps for that marker and refuses a tag while one is left in
+# this file, comments included.
+cvm-version: 0.14.19 # https://github.com/tinfoilsh/cvmimage/releases/latest, no `v`
+# 4 cores / 16 GB, 8 jobs at once (fount docs/features/fount-fleet/
+# m4-cloud-runners.md §5.2): 8 PDF jobs at once ran in a Tinfoil enclave
+# under 7 GB together, agent jobs peak at ~300-360 MiB and the PDF index step
+# at ~0.7-0.9 GiB, and jobs mostly wait on inference. About 4 GB is fixed (the
+# harness image in RAM, the OS, broker and supervisor), which leaves 12 GiB:
+# 8 sandboxes at 1.5 GiB each.
+cpus: 4
+memory: 16384
+
+# The link's per-boot key (internal/link). The coordinator's enclave declares
+# the same id for its own end.
+attested-keys:
+  - id: fount-link
+    key: ed25519
+
+networks:
+  broker-out:
+    egress: allowlist
+    allow:
+      # Prod fount-infra's proxy: inference with the job's credential, which it
+      # trusts only if fount-labs/fount-cloud's attested job-signing key signed
+      # it. The release broker's compiled-in runner host (fount-broker v0.11.0,
+      # policy.RunnerProxyBase): the proxy NLB on fixed Elastic IPs, not
+      # CloudFront, so this snapshot of its DNS answer stays right. Its A
+      # records must exist before this config deploys.
+      - proxy.fount.sh # the prod proxy trusts fount-labs/fount-cloud at coordinator.fount… from v0.1.0 (task definition checked 2026-12-13)
+      # The first job finds Tinfoil's router before its first model call: the
+      # list from atc, then the first router that verifies, else
+      # inference.tinfoil.sh. Later jobs reuse its choice until it fails. The
+      # allowlist is IP addresses, and Tinfoil's containers share their
+      # machine's, so websearch's entry lets these through only while they run
+      # on its machine.
+      - atc.tinfoil.sh
+      - router-0.tinfoil.sh
+      - inference.tinfoil.sh
+      - websearch.tinfoil.sh
+      - ghcr.io # the harness pull
+      - pkg-containers.githubusercontent.com
+      # The coordinator: the runner dials in for its jobs (--coordinator), as a
+      # coordinator's measured allowlist can't name a runner that may be
+      # stopped. It must be running before this deploys.
+      - coordinator.fount.containers.tinfoil.dev
+      # Checking the coordinator needs no hosts: a V3 document carries its
+      # own collateral (Sigstore bundles, AMD VCEK and CRL, Intel PCS), and
+      # tinfoil-go verifies it offline against embedded roots.
+
+containers:
+  - name: broker
+    # fount-broker v0.11.0's release build, the same tag as the coordinator's image.
+    image: "ghcr.io/fount-labs/fount-broker/broker@sha256:aef1497f0585be39b7f2dcfbe676b808a6a0e189065880a2b8cdd5a145204b0a"
+    networks: [broker-out]
+    keys: [fount-link]
+    # The link sends this enclave's document; the coordinator checks it.
+    attestation: true
+    restart: always
+    # --coordinator-min-tag: the oldest fount-labs/fount-cloud release the
+    # coordinator may run, so a rolled-back coordinator gets no jobs.
+    command: ["runner", "--listen", "0.0.0.0:7400", "--coordinator", "https://coordinator.fount.containers.tinfoil.dev", "--coordinator-min-tag", "v0.1.0"]
+    volumes:
+      - harness-blobs:/harness-blobs
+      - sockets:/sockets
+    env:
+      - FOUNT_COORDINATOR_REPO: "fount-labs/fount-cloud" # its releases are the only coordinator it takes jobs from
+      # The harness, private in GHCR. Must be the same digest as the
+      # supervisor's --image below.
+      - FOUNT_HARNESS_IMAGE: "ghcr.io/fount-labs/fount-runner@sha256:c110fd0819ea3affefb4a4f775ce3b2a233a4fea2da93b9a1c3e384409b43e08" # fount-app 3b9e3ded, the harness the dev end-to-end runs passed on (fount-cloud-runner v0.6.4); a newer one is a runner release, here and in --image
+      # Bare, so each container's --variable fills it (--name). A team's runner
+      # is runner-prod-tm-<24 hex>, and the coordinator binds it to that team
+      # when it links in. Unmeasured: a host that lies only sends a team's jobs
+      # to another genuine runner, which then serves that team alone. Empty,
+      # or runner-pool, is a pool runner.
+      - FOUNT_RUNNER_NAME
+    secrets:
+      # Read-only, for the private harness (fount's runner-image workflow
+      # publishes it).
+      - FOUNT_BROKER_REGISTRY_TOKEN
+    # /health answers as soon as the broker listens, before its harness pull:
+    # Tinfoil's boot gate wants it within about a minute, whatever
+    # start_period says. /status shows the pull and the supervisor; the link
+    # takes jobs only once both are ready.
+    healthcheck:
+      test: ["CMD", "/fount-broker", "health", "http://127.0.0.1:7400/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 1m
+
+  - name: supervisor
+    # fount-broker v0.11.0.
+    image: "ghcr.io/fount-labs/fount-broker/supervisor@sha256:0eab2e749cb0ce47ac46aeb232249261289ca5f1255c72b7888f7a44615d3af0"
+    # runsc needs it (§5.1b). It has authority over the whole enclave,
+    # including the broker's fount-link key, so its image is open and pinned.
+    cvm_admin: true
+    networks: []
+    restart: always
+    # 8 at once, each capped at 2 cores (CPU is shared: an index step uses
+    # ~2, an agent step waiting on inference little) and 1.5 GiB, so 8 at
+    # their caps fit the 12 GiB left after the fixed 4. The coordinator's
+    # --slots matches.
+    command: ["serve", "--image", "sha256:c110fd0819ea3affefb4a4f775ce3b2a233a4fea2da93b9a1c3e384409b43e08", "--max-jobs", "8", "--cpus", "2", "--memory-mib", "1536"]
+    volumes:
+      - harness-blobs:/harness-blobs
+      - sockets:/sockets
+      - jobs:/jobs # each job's folders (--jobs)
+
+shim:
+  upstream-port: 7400
+  upstream-container: broker
+  paths:
+    - /health
+    - /status
+    # No /fount-link: jobs come over links this runner dials.

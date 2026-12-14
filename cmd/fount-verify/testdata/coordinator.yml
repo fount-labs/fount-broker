@@ -1,0 +1,218 @@
+# Fount Cloud's PRODUCTION coordinator enclave, container `coordinator`
+# (https://coordinator.fount.containers.tinfoil.dev). It queues jobs and sends
+# each over the attested link to a runner enclave measured from
+# FOUNT_RUNNER_REPO's releases. Runners (fount-labs/fount-cloud-runner-prod),
+# Desktop's broker (internal/policy/cloud.go), prod fount-infra's proxy and the
+# Cloud vault pair (fount-labs/fount-cloud-vault, EDGE_REPO) pin this repository.
+#
+# Real data. Its only way in is the attested client channel (--client-listen),
+# which takes prod fount-infra's hour-long Cloud credentials and grants naming
+# this enclave's origin. No test API: the vault's key refuses --test-api. Its
+# wrapping key comes from the Cloud vault pair, which hands it only to a release
+# of this repo at or above the vaults' EDGE_MIN_TAG, and every boot takes a new
+# generation from the pair, fencing the coordinator before it at the vaults and
+# at the mail edge.
+#
+# DRAFT. Each value not known yet carries a TODO marker naming work G. The
+# release check greps for that marker and refuses a tag while one is left in
+# this file, comments included.
+cvm-version: 0.14.19 # https://github.com/tinfoilsh/cvmimage/releases/latest, no `v`
+cpus: 4
+memory: 16384
+
+attested-keys:
+  # Its end of the link to runners (internal/link); runners declare the same id.
+  - id: fount-link
+    key: ed25519
+  # Signs each job's credential (internal/jobcred) and the mail-entitlement and
+  # team-billing requests to fount-infra. The proxy learns it from this
+  # enclave's attestation (fount-infra proxy-server/coordinator-keys.ts).
+  - id: job-signing
+    key: ed25519
+  # Its end of the attested client channel (internal/channel): the TLS key
+  # Desktop's broker checks against this repo's releases.
+  - id: fount-client
+    key: ed25519
+  # The Cloud vaults seal the keyset (the wrapping key) and the backup bucket's
+  # credentials to this (internal/vaultkey, wire.TransferKeyPath). The test
+  # coordinator has none, as its key is made at boot.
+  - id: transfer
+    key: x25519
+
+networks:
+  coordinator-out:
+    egress: allowlist
+    allow:
+      # Tinfoil resolves every name here when it builds the firewall, and one
+      # that doesn't resolve fails the whole list: both vaults and the edge
+      # must be running before this deploys.
+      # No runner enclaves: they dial in (--runners-dial-in). Checking a
+      # runner, a vault or the edge needs no hosts: a V3 document carries its
+      # own collateral, verified offline.
+      # The Cloud vault pair (--vaults), checked against --vault-repo.
+      - cloud-vault-a.fount.containers.tinfoil.dev
+      - cloud-vault-b.fount.containers.tinfoil.dev
+      # The mail edge (--mail), checked against fount-labs/fount-mail-edge's
+      # releases the same way.
+      - edge.fount.containers.tinfoil.dev
+      # Prod fount-infra (FountInfraStack-prod's ApiUrl): Cloud mailboxes'
+      # entitlements (--mail-entitlements) and firm teams' billing (--team-billing).
+      - ux3n2ri979.execute-api.us-east-1.amazonaws.com # FountInfraStack-prod's ApiUrl; coordinator/mail-entitlement and coordinator/team-entitlement deployed (checked 2026-12-13)
+  # Closed: the coordinator reaches the S3 forwarder here and nothing else.
+  internal: {}
+  # The forwarder only. S3 doesn't work through an allowlist: it reaches S3
+  # about 1 time in 30, as S3's addresses rotate (fount-broker docs/backups.md).
+  storage:
+    egress: open
+
+# The coordinator's state, on a Tinfoil encrypted disk (coordinator-state,
+# created by hand on the host and attached as state; runbook step 9). No
+# key-secret: the coordinator unlocks it itself over the volume's control
+# socket (--volume), with a key derived from the Cloud vaults' wrapping key, so
+# only an attested release of this repo can open it. A blank disk is
+# initialized on first boot.
+volumes:
+  - name: state
+
+containers:
+  - name: coordinator
+    # fount-broker v0.11.0's coordinator: the release whose internal/policy/cloud.go
+    # pins this coordinator, so the coordinator and Desktop's broker come from one tag.
+    image: "ghcr.io/fount-labs/fount-broker/coordinator@sha256:fce0a31eb57473173613ace47dc0c6865dce9c88fa4e9488d0a713451fcaa5c6"
+    networks: [coordinator-out, internal]
+    keys: [fount-link, job-signing, fount-client, transfer]
+    attestation: true
+    restart: always
+    command:
+      - "--dir"
+      - "/state"
+      - "--runners-dial-in" # runners link in on --client-listen's /fount-link
+      - "--runners"
+      - "1" # the pool: runner-pool
+      - "--slots"
+      - "8" # the runner's fount-supervisor --max-jobs: 4 cores / 16 GB (fount m4-cloud-runners.md §5.2)
+      - "--account-jobs"
+      - "4" # half the pool's 8 slots, so one busy account can't hold all of them; its Tinfoil key allows more
+      # The oldest fount-labs/fount-cloud-runner-prod release a runner may run,
+      # so a rollback to an older runner release can't take jobs.
+      - "--runner-min-tag"
+      - "v0.1.0"
+      # The wrapping key from the Cloud vault pair, in memory only. While no
+      # vault answers, /status says "waiting" and nothing loads.
+      - "--wrapping-key"
+      - "vault"
+      - "--vaults"
+      - "cloud-vault-a.fount.containers.tinfoil.dev,cloud-vault-b.fount.containers.tinfoil.dev"
+      - "--vault-repo"
+      - "fount-labs/fount-cloud-vault"
+      # The vaults' KEYSET_COMMITMENT, from cloud-vault-a's /generate (step 4.4).
+      - "--keyset-commitment"
+      - "7dec0bf5a90f171cecc73f2637148a95adfe92790dfeab4a7022d337d2419d32"
+      # The vaults' GENERATION_AUTHORITY_KEY, from /generate-generation (step
+      # 4.7); the same string as the edge's COORDINATOR_AUTHORITY_KEY. Each boot
+      # takes a generation, and backups count in the vault.
+      - "--coordinator-authority-key"
+      - "1wO0nULeGDbGNjkrSD1wGGx+VEutQot1QPpnngR9/AE="
+      # Counter version 2: each security change counted bound to its state.
+      # Both Cloud vaults are made from a v2 image, so it's on from the first
+      # release; without it broker H2 is open (runbook, "Ship order" 4).
+      - "--counter-states"
+      - "--client-listen"
+      - "0.0.0.0:8792"
+      - "--client-audience"
+      - "https://coordinator.fount.containers.tinfoil.dev"
+      # Hour-long Cloud credentials only, not 7-day device ones, so a device
+      # fount-infra revokes, or an account whose Cloud lapses, is shut out
+      # within the hour.
+      - "--cloud-credentials-only"
+      # Team runners: a runner named runner-prod-tm-<24 hex> serves that team
+      # alone for its boot, and a team's jobs wait for its runner. Prod
+      # fount-infra's team-runner Lambda starts and stops them from
+      # /control/runners.
+      - "--team-runner-stage"
+      - "prod"
+      # Workers' mail from the mail edge, under this boot's generation. The
+      # prod edge, as the defaults are; named so the measured config says so.
+      - "--mail"
+      - "--mail-edge-host"
+      - "edge.fount.containers.tinfoil.dev"
+      - "--mail-edge-repo"
+      - "fount-labs/fount-mail-edge"
+      - "--mail-entitlements"
+      - "https://ux3n2ri979.execute-api.us-east-1.amazonaws.com/prod/"
+      # Firm teams' subscriptions (POST coordinator/team-entitlement), and the
+      # admin and seat statements Desktop takes to fount-infra's team billing.
+      # A team pays for itself; until it does its email agents take no jobs.
+      - "--team-billing"
+      - "https://ux3n2ri979.execute-api.us-east-1.amazonaws.com/prod/"
+      # Backups of the volume to S3, through the forwarder below. The bucket's
+      # credentials come from the vault (vaultctl import-s3), never from $AWS_*,
+      # which vault mode refuses. Defaults: every 5 minutes when changed, kept
+      # 30 days (+ the bucket's 45 noncurrent days = 75, under the 80-day
+      # MaxRestoreAge). Mail stays at the edge (no --backup-delete-mail).
+      - "--backup-bucket"
+      - "https://fount-coordinator-backup-063207099341.s3.us-east-1.amazonaws.com"
+      - "--backup-region"
+      - "us-east-1"
+      - "--backup-forwarder"
+      - "forwarder:9001"
+      - "--volume"
+      - "state"
+      # The model of every job a thread operation (startThread, sendNote)
+      # starts: DeepSeek V4.1 Flash, the Cloud jobs' model at 90 RPM an account.
+      - "--job-config"
+      - '{"model":"deepseek-v4-1-flash","providerId":"tinfoil","modelId":"deepseek-v4-1-flash","route":"tinfoil","modelInfo":{"id":"deepseek-v4-1-flash","name":"V4.1 Flash","limit":{"context":1048576,"output":131072},"tool_call":true,"reasoning":false,"attachment":false,"temperature":true,"cost":{"input":0,"output":0},"modalities":{"input":["text"],"output":["text"]}},"supportsTools":true,"supportsImages":false,"memoryEnabled":false,"scriptsApproved":true}'
+    persistent_volumes: [state:/state]
+    env:
+      # Its releases are the only runners it sends jobs to. Never
+      # fount-labs/fount-cloud-runner, which pins the test coordinator.
+      - FOUNT_RUNNER_REPO: "fount-labs/fount-cloud-runner-prod"
+      # Prod fount-infra's credential-signing key (KMS alias/fount-certificate-signing-prod,
+      # RSA 2048), SPKI DER as base64, from fount-infra keys/fount-signing-public-key-prod.der:
+      # device and Cloud credentials it signs open the channel.
+      - FOUNT_ACCOUNT_KEYS: "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2S0PFpKlFLsgiNpoC6qgSFUpEifccdiHV1Bu0KXmafgSooL/5gXsm6UVe0LSJX1E3uuYqw8Fsi0lVvCzJ/RjGFnRI1PE1mK/Uj4Nk/NeJs+z6JGZFDJuq0y0+HpI1SzvKUW3f6J703Qy/Yt0+0c0l9FNGBxVaHewrBCpJMizrbuN/AZKSln7CWI6+TMBcetTpJ6IpYsHjc0e5fq3FGKkHH1oyeDS2q3lPcAqmx2g9ido8S4nMrkVCko/U1L4FhqCa/LducGz9MBtDkBcXQcZXaIin7+JCJT8mCeh67tajqQ9sM0TCJFvS1+jhf0FYOPYaxg1eEv7LfPLN9qNQgREPQIDAQAB"
+    secrets:
+      # The team-runner Lambda's bearer token for /control/runners,
+      # /control/mail and /control/backup, 32 random bytes as hex; also Secrets
+      # Manager fount/coordinator-control-token-prod. A repository secret of this
+      # repo, never an organization one (README, "Secrets").
+      - FOUNT_CONTROL_TOKEN
+    healthcheck:
+      test: ["CMD", "/fount-coordinator", "health", "http://127.0.0.1:8792/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 1m
+
+  # Relays the coordinator's TLS to the backup bucket. It holds no secret
+  # (egress-forward refuses to start if one is visible), needs no attestation
+  # and can't read what it relays: TLS runs end to end from the coordinator to
+  # S3. The mail edge's image, as the edge's own forwarder runs it. In
+  # egress-forward mode it serves its own /health on 127.0.0.1:8080, so the
+  # edge's healthcheck works for a forwarder alone (fount-mail-edge
+  # cmd/edge/main.go, forward()).
+  - name: forwarder
+    image: "ghcr.io/fount-labs/fount-mail-edge@sha256:17fb73ce26fbbbde30603b6bf849f26ec8408290d20d9c517ca18602eaa5ac56" # fount-mail-edge v0.14.0 (prod's), every container's digest in that tag's tinfoil-config.yml
+    networks: [internal, storage]
+    command: ["egress-forward"]
+    restart: always
+    healthcheck:
+      test: ["CMD", "/edge", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 1m
+    env:
+      - EGRESS_ROUTES: "9001=fount-coordinator-backup-063207099341.s3.us-east-1.amazonaws.com"
+
+shim:
+  upstream-port: 8792
+  upstream-container: coordinator
+  paths:
+    - /health
+    - /status
+    - /fount-client # the client channel, an HTTP upgrade
+    - /fount-link # runner enclaves' links, HTTP upgrades they dial
+    - /control/runners # teams' queues for the team-runner Lambda, behind FOUNT_CONTROL_TOKEN
+    - /control/mail # the mail loop's phase and last error, behind FOUNT_CONTROL_TOKEN
+    - /control/backup # the last backup's attempt, success, error and root, behind FOUNT_CONTROL_TOKEN

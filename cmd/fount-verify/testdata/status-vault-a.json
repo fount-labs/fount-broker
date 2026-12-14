@@ -1,0 +1,44 @@
+{
+    "chip_id": "1af1aa6c1f56037a05849a59b8815cf909583f9ba9ef2f053218c437f33ba183e4e415b039b37f8205250ad15f8b88a0a3add9f4c081c0779a48ed2214378e44",
+    "config_commitment": "db2d1d4e7a8e474c78d48b89e93ccac6d9810776cda72ca8955000f9987dcb95",
+    "config_send_commitment": "98fcffaa60cd775f58d4fa99cc7977bb467be49c37a6f5873c0f36286cd33480",
+    "edge_min_tag": "v0.1.0",
+    "freshness_expires_at": "2026-12-16T23:48:30Z",
+    "has_keyset": true,
+    "has_s3": true,
+    "has_send_keyset": true,
+    "keyset_commitment": "db2d1d4e7a8e474c78d48b89e93ccac6d9810776cda72ca8955000f9987dcb95",
+    "last_peer": {
+        "kind": "edge",
+        "key_fingerprint": "a4d2e9c39c20e8c9",
+        "send_key_fingerprint": "b2af25d43eeb602a",
+        "repo": "fount-labs/fount-mail-edge",
+        "tag": "v0.15.0",
+        "chip_id": "1af1aa6c1f56037a05849a59b8815cf909583f9ba9ef2f053218c437f33ba183e4e415b039b37f8205250ad15f8b88a0a3add9f4c081c0779a48ed2214378e44",
+        "freshness_expires_at": "2026-12-16T23:48:30Z"
+    },
+    "peers": [
+        "vault-a.fount.containers.tinfoil.dev",
+        "vault-b.fount.containers.tinfoil.dev"
+    ],
+    "recovery": {
+        "pending_shares": 0,
+        "recipients": 2,
+        "threshold": 1
+    },
+    "refusals": null,
+    "release_tag": "v0.2.1",
+    "same_chip_as_last_peer": true,
+    "self_check_error": "",
+    "self_checked_at": "2026-12-14T17:42:28.186401424Z",
+    "send_keyset_commitment": "98fcffaa60cd775f58d4fa99cc7977bb467be49c37a6f5873c0f36286cd33480",
+    "send_public": {
+        "dkim_rsa_txt": "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtbpOMOh/3kV8svkWXF1yf3oRrVXr3lL1ClKfxWuAmrFr3sZ+HzyZKNSGu63twTvIF6RbH3iaCOoimOkT5SXO/dJ4D4wg6v3p7JleOLGzi9eofqj1EzxazmH6NtTKCFclQo3ZmcPmLQ+cd5GuQbbaIwhzIs9GebCg/pjxbzEyNIQNipUJeBonPkerHHgIyr6Gj1apkBXkD32xXYcuzussxWg6gClO9FonP5iL5+bOfm9oRNyLHYEe7rZyCdjNtwnmuMAEuuJC2OExnidEHkkHAI3bG2fJ8W+RQXG8WUhdrAslz5k4zeLKn/aSeGi+fV0gTE5oMQGX1ir8S3XvkcPDsQIDAQAB",
+        "dkim_ed25519_txt": "v=DKIM1; k=ed25519; p=SAPBnUa3sfLW92cgklgUnJzR9By4dpPh2FtD0k26lFY=",
+        "relay_client_pin": "4a4f2ed83465a29af414ddd9093d9df577dbc9d6157b8cd21e6b63e05a6bb326"
+    },
+    "send_source": "pulled from https://vault-a.fount.containers.tinfoil.dev",
+    "source": "pulled from https://vault-a.fount.containers.tinfoil.dev",
+    "transfer_key_fp": "2db012d32f945207",
+    "uptime_s": 2806815
+}

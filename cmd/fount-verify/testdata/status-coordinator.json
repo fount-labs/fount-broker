@@ -1,0 +1,34 @@
+{
+    "jobs": {
+        "account_jobs": 4,
+        "running": 0,
+        "queued": 0,
+        "accounts": []
+    },
+    "mail": {
+        "generation": 135,
+        "phase": "running",
+        "unsent_notices": 0
+    },
+    "runners": [
+        {
+            "name": "runner-pool",
+            "key": "0463b76f296f0a09",
+            "since": "2026-12-14T18:18:23.511544365Z",
+            "parked": 2,
+            "busy": 0
+        }
+    ],
+    "volume": {
+        "state": "unlocked"
+    },
+    "wrapping_key": {
+        "mode": "vault",
+        "state": "held",
+        "key_id": "73425fd54b0fba58",
+        "keyset_commitment": "7dec0bf5a90f171cecc73f2637148a95adfe92790dfeab4a7022d337d2419d32",
+        "vault": "https://cloud-vault-a.fount.containers.tinfoil.dev",
+        "since": "2026-12-13T19:58:47.985987993Z",
+        "generation": 135
+    }
+}
