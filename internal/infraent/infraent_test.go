@@ -178,21 +178,25 @@ func TestIssueGrace(t *testing.T) {
 
 func TestIssueRefusals(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		status int
-		body   string
-		lapsed bool
+		name    string
+		status  int
+		body    string
+		lapsed  bool
+		deleted bool
 	}{
-		{"lapsed", 403, `{"error":"no_access","reason":"period_ended"}`, true},
-		{"no plan", 403, `{"error":"no_access","reason":"no_cloud_plan"}`, true},
-		{"another 403", 403, `{"message":"Forbidden"}`, false},
-		{"unknown key", 401, `{"error":"unauthorized","reason":"unknown_key"}`, false},
-		{"rate limited", 429, `{"error":"rate_limited","retry_after_seconds":60}`, false},
-		{"not configured", 503, `{"error":"not_configured"}`, false},
-		{"down", 500, `oops`, false},
-		{"no entitlement", 200, `{"issuedAt":1800000000}`, false},
-		{"not JSON", 200, `<html>`, false},
-		{"a redirect", 302, ``, false},
+		{"lapsed", 403, `{"error":"no_access","reason":"period_ended"}`, true, false},
+		{"no plan", 403, `{"error":"no_access","reason":"no_cloud_plan"}`, true, false},
+		{"deleted", 403, `{"error":"no_access","reason":"deleted"}`, true, true},
+		{"deleted, not no_access", 403, `{"error":"forbidden","reason":"deleted"}`, false, false},
+		{"deleted, not a 403", 401, `{"error":"no_access","reason":"deleted"}`, false, false},
+		{"another 403", 403, `{"message":"Forbidden"}`, false, false},
+		{"unknown key", 401, `{"error":"unauthorized","reason":"unknown_key"}`, false, false},
+		{"rate limited", 429, `{"error":"rate_limited","retry_after_seconds":60}`, false, false},
+		{"not configured", 503, `{"error":"not_configured"}`, false, false},
+		{"down", 500, `oops`, false, false},
+		{"no entitlement", 200, `{"issuedAt":1800000000}`, false, false},
+		{"not JSON", 200, `<html>`, false, false},
+		{"a redirect", 302, ``, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -210,6 +214,9 @@ func TestIssueRefusals(t *testing.T) {
 			}
 			if errors.Is(err, coordinator.ErrAccountLapsed) != tc.lapsed {
 				t.Fatalf("lapsed %v: %v", !tc.lapsed, err)
+			}
+			if errors.Is(err, coordinator.ErrAccountDeleted) != tc.deleted {
+				t.Fatalf("deleted %v: %v", !tc.deleted, err)
 			}
 		})
 	}

@@ -27,6 +27,15 @@ import (
 // When Issue answers again, the edge is told the worker resumed, and its
 // renewal goes on as before.
 //
+// A deleted account isn't lapsed (account-deletion-removes-agents.md §3.3).
+// fount-infra answers its renewal "deleted", which Issue refuses with
+// ErrAccountDeleted, and each of its own workers (not a firm team's, which
+// follows its team) is paused at the edge as above but with no notice at
+// any step, as the person asked to be forgotten. If fount-infra still says
+// so once deletedGrace has passed, the worker is removed as an owner's list
+// leaving it out would remove it (accountdeleted.go). Answering again
+// within the grace resumes it, silently too.
+//
 // A firm team's worker (team-billing-plan.md §6.2) is billed to its team, so
 // its team's billing (teambilling.go) decides it too: while fount-infra's
 // last answer doesn't entitle the team, every worker of the team lapses on
@@ -47,6 +56,16 @@ import (
 // ErrAccountLapsed is fount-infra refusing an entitlement because the
 // account's past_due grace has ended. An Entitlements implementation wraps it.
 var ErrAccountLapsed = errors.New("the account's payment lapsed")
+
+// ErrAccountDeleted is fount-infra refusing an entitlement because the
+// account was deleted. It is also ErrAccountLapsed, so whatever only knows
+// a lapse still pauses the worker.
+var ErrAccountDeleted error = accountDeleted{}
+
+type accountDeleted struct{}
+
+func (accountDeleted) Error() string        { return "the account was deleted" }
+func (accountDeleted) Is(target error) bool { return target == ErrAccountLapsed }
 
 // OwnerNotices emails a worker's owner about a problem (decision 10):
 // content-free, with no link. ownerNotices (sendowner.go) is it.
@@ -79,6 +98,12 @@ const (
 
 // holdWarning is how long before the hold ends the owner is warned.
 const holdWarning = 7 * 24 * time.Hour
+
+// deletedGrace is how long a deleted account's workers are kept, paused,
+// before they are removed: a deletion by mistake, or by a compromised
+// fount-infra, can still be caught and undone in it
+// (account-deletion-removes-agents.md §2.3).
+const deletedGrace = 7 * 24 * time.Hour
 
 // Lapse is a worker paused for a lapsed payment, kept in its Renewed.
 type Lapse struct {
@@ -129,15 +154,7 @@ func (c *Coordinator) lapsed(ctx context.Context, w Worker, r Renewed, now time.
 		r.Lapsed = &Lapse{At: now.UTC()}
 		log.Printf("worker %s: paused, as its account's payment lapsed", w.ID)
 	}
-	if !r.Lapsed.Edge {
-		st, err := c.mail.service.Lapse(ctx, w.Mailbox, true)
-		if err != nil {
-			c.fenced(ctx, w.Mailbox, err)
-			log.Printf("worker %s: couldn't tell the edge to hold its mail: %v", w.ID, err)
-		} else {
-			r.Lapsed.Edge, r.Lapsed.HoldUntil = true, st.HoldUntil
-		}
-	}
+	c.holdAtEdge(ctx, w, &r)
 	if r.Lapsed.Edge {
 		c.notice(ctx, w, &r, NoticeLapsed, r.Lapsed.At, r.Lapsed.HoldUntil)
 	}
@@ -145,8 +162,23 @@ func (c *Coordinator) lapsed(ctx context.Context, w Worker, r Renewed, now time.
 	return c.holdNotices(ctx, w, r, now)
 }
 
+// holdAtEdge tells the edge to hold a paused worker's mail, until it has.
+func (c *Coordinator) holdAtEdge(ctx context.Context, w Worker, r *Renewed) {
+	if r.Lapsed.Edge {
+		return
+	}
+	st, err := c.mail.service.Lapse(ctx, w.Mailbox, true)
+	if err != nil {
+		c.fenced(ctx, w.Mailbox, err)
+		log.Printf("worker %s: couldn't tell the edge to hold its mail: %v", w.ID, err)
+		return
+	}
+	r.Lapsed.Edge, r.Lapsed.HoldUntil = true, st.HoldUntil
+}
+
 // resumed is the account paying again: the edge stops holding, and the owner
-// is told. A failure leaves the worker lapsed, to try again.
+// is told, unless the pause was a deletion's, which told them nothing. A
+// failure leaves the worker lapsed, to try again.
 func (c *Coordinator) resumed(ctx context.Context, w Worker, r Renewed, now time.Time) Renewed {
 	if r.Lapsed == nil {
 		return r
@@ -162,15 +194,20 @@ func (c *Coordinator) resumed(ctx context.Context, w Worker, r Renewed, now time
 	at := r.Lapsed.At
 	r.Lapsed = nil
 	c.teamBillingSoon(w.Team)
+	if r.Deleted != nil {
+		log.Printf("worker %s: resumed, as fount-infra entitles its account again; its removal is called off", w.ID)
+		return r
+	}
 	c.notice(ctx, w, &r, NoticeResumed, at, time.Time{})
 	log.Printf("worker %s: resumed, as its account paid", w.ID)
 	return r
 }
 
 // holdNotices warns the owner a week before the edge's hold ends, and when it
-// has, while the worker stays lapsed.
+// has, while the worker stays lapsed. A deleted account's owner hears
+// nothing.
 func (c *Coordinator) holdNotices(ctx context.Context, w Worker, r Renewed, now time.Time) Renewed {
-	if r.Lapsed == nil || r.Lapsed.HoldUntil.IsZero() {
+	if r.Lapsed == nil || r.Lapsed.HoldUntil.IsZero() || r.Deleted != nil {
 		return r
 	}
 	if !now.Before(r.Lapsed.HoldUntil.Add(-holdWarning)) {

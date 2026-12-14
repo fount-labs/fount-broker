@@ -36,6 +36,12 @@ type State struct {
 	// Releases are deleted workers' edge mailboxes (hex) still to remove
 	// at the edge (release.go).
 	Releases []string `json:"releases,omitempty"`
+	// Removed are the workers the coordinator removed with no entry in
+	// their team's log, by worker id, each with its cause
+	// (accountdeleted.go): kept, and covered by securityDigest, so an
+	// auditor tells them from an owner's removal, and a log that still
+	// names one isn't taken for a damaged volume.
+	Removed map[string]Removal `json:"removed,omitempty"`
 	// Restored is set on a volume a backup was restored onto (restore.go),
 	// or found behind the newest backup at boot (countedtree.go).
 	Restored *RestoreMark `json:"restored,omitempty"`

@@ -14,7 +14,8 @@ const securityDigestLabel = "fount-coordinator-security/v1\x00"
 // securityDigest is what the vault's count binds a volume to (broker review
 // H2): the security sequence, the generation that made it, and every team's
 // log head and rotation marks, and each worker's tree version at its last
-// counted change (countedtree.go). Those change only through commitSecurity,
+// counted change (countedtree.go), and the workers the coordinator removed
+// on its own (accountdeleted.go). Those change only through commitSecurity,
 // so a plain Save (billing, mints, workers, jobs, recovery waits) leaves it
 // as counted; anything a plain Save writes must stay out of it, or the next
 // boot reads that volume as a fork. A log's entries chain by hash, so its
@@ -51,6 +52,21 @@ func securityDigest(st *State) string {
 		for _, id := range workers {
 			s(id)
 			u(st.Counted[id])
+		}
+	}
+	// Likewise appended only when there are any.
+	if len(st.Removed) > 0 {
+		s("removed")
+		workers := slices.Sorted(maps.Keys(st.Removed))
+		u(uint64(len(workers)))
+		for _, id := range workers {
+			r := st.Removed[id]
+			s(id)
+			s(r.Account)
+			s(r.Cause)
+			s(r.Answer)
+			u(uint64(r.DeletedAt.Unix()))
+			u(uint64(r.At.Unix()))
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil))

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"maps"
 	"slices"
 
 	"github.com/fount-labs/fount-broker/internal/mail"
@@ -11,7 +12,8 @@ import (
 
 // Releasing a deleted worker's address at the edge (fount launch-plan X4).
 // When a list leaves a worker out, or its team is deleted, commitEntry puts
-// its mailbox in State.Releases in the same commit that forgets the worker.
+// its mailbox in State.Releases in the same commit that forgets the worker
+// (forgetLocked), as removeDeleted does for a deleted account's worker.
 // Each mail pass then asks the edge to remove it (POST /coordinator/remove)
 // and takes it off once the edge answers: removed, removed before, or never
 // held, enrolled or removable. Any other failure is retried next pass, and a
@@ -44,6 +46,30 @@ func (c *Coordinator) releaseDue(ctx context.Context) {
 			c.fenced(ctx, "", err)
 			log.Printf("mail: removing a deleted worker's mailbox %s: %v", mb, err)
 		}
+	}
+}
+
+// forgetLocked drops removed workers and their jobs from the state and
+// queues their mailboxes for release, for the commit that forgets them;
+// undo puts all of it back. Called with c.mu held.
+func (c *Coordinator) forgetLocked(removed []Worker) (undo func()) {
+	oldWorkers := map[string]*Worker{}
+	oldJobs := map[string]*Job{}
+	for _, w := range removed {
+		oldWorkers[w.ID] = c.state.Workers[w.ID]
+		delete(c.state.Workers, w.ID)
+		for id, j := range c.state.Jobs {
+			if j.WorkerID == w.ID {
+				oldJobs[id] = j
+				delete(c.state.Jobs, id)
+			}
+		}
+	}
+	restoreReleases := c.releaseLocked(removed)
+	return func() {
+		restoreReleases()
+		maps.Copy(c.state.Workers, oldWorkers)
+		maps.Copy(c.state.Jobs, oldJobs)
 	}
 }
 
