@@ -48,6 +48,9 @@ const (
 	Path = "coordinator/mail-entitlement"
 	// maxAnswer bounds the answer; a token is a few hundred bytes.
 	maxAnswer = 16 << 10
+	// ReasonDeleted is a no_access refusal's reason for an account that was
+	// deleted: fount-infra's deletion tombstone.
+	ReasonDeleted = "deleted"
 )
 
 // Claims are a renewal request's payload.
@@ -134,7 +137,9 @@ type refusal struct {
 
 // Issue asks for the mailbox's entitlement. A 403 no_access is the account
 // lapsed (its past_due grace has ended, or it has no paid plan), wrapping
-// coordinator.ErrAccountLapsed; anything else is an error to retry.
+// coordinator.ErrAccountLapsed, or, with reason "deleted", the account
+// deleted, wrapping coordinator.ErrAccountDeleted, which is a lapse too;
+// anything else is an error to retry.
 func (c *Client) Issue(ctx context.Context, req coordinator.EntitlementRequest) (coordinator.Entitlement, error) {
 	token, err := c.Request(req.Account, req.Pay, req.SigningKey)
 	if err != nil {
@@ -172,6 +177,9 @@ func (c *Client) Issue(ctx context.Context, req coordinator.EntitlementRequest) 
 		var r refusal
 		_ = json.Unmarshal(data, &r)
 		if resp.StatusCode == http.StatusForbidden && r.Error == "no_access" {
+			if r.Reason == ReasonDeleted {
+				return coordinator.Entitlement{}, fmt.Errorf("fount-infra: %w (%s)", coordinator.ErrAccountDeleted, r.Reason)
+			}
 			return coordinator.Entitlement{}, fmt.Errorf("%w (%s)", coordinator.ErrAccountLapsed, r.Reason)
 		}
 		return coordinator.Entitlement{}, fmt.Errorf("fount-infra answered %d %s %s", resp.StatusCode, r.Error, r.Reason)

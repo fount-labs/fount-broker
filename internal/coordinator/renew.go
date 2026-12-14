@@ -41,7 +41,8 @@ type EntitlementRequest struct {
 // Entitlement is the token the edge takes in Fount-Entitlement, and when it
 // was issued. GraceEnds is set while the account is past_due: the worker keeps
 // working until then (decision 11, lapse.go). Once grace has ended, Issue
-// refuses with an error wrapping ErrAccountLapsed.
+// refuses with an error wrapping ErrAccountLapsed, and for a deleted account
+// with one wrapping ErrAccountDeleted (accountdeleted.go).
 type Entitlement struct {
 	Token     string
 	IssuedAt  time.Time
@@ -62,6 +63,9 @@ type Renewed struct {
 	GraceEnds time.Time             `json:"graceEnds,omitzero"`
 	Lapsed    *Lapse                `json:"lapsed,omitempty"`
 	Notices   map[NoticeKind]string `json:"notices,omitempty"`
+	// Deleted is set once fount-infra answers that the account was
+	// deleted, and Lapsed then is that pause, which no notice tells of.
+	Deleted *Deletion `json:"deleted,omitempty"`
 }
 
 const (
@@ -86,7 +90,9 @@ func (r Renewed) due(now time.Time) bool {
 }
 
 // renewDue renews w's mailbox if a day has passed since the last renewal.
-// A firm team's worker first follows its team's billing (teamLapseDue).
+// A firm team's worker first follows its team's billing (teamLapseDue). A
+// worker whose deleted account's grace has passed, as fount-infra answers
+// again now, is removed (removeDeleted).
 func (c *Coordinator) renewDue(ctx context.Context, w Worker, now time.Time) {
 	m := c.mail
 	if !m.service.HasKeys(w.Mailbox) {
@@ -127,6 +133,11 @@ func (c *Coordinator) renewDue(ctx context.Context, w Worker, now time.Time) {
 		log.Printf("worker %s: its mailbox expires %s", w.ID, next.ExpiresAt.Format(time.RFC3339))
 	}
 	c.saveRenewed(w, next)
+	if errors.Is(err, ErrAccountDeleted) && next.Deleted != nil && !now.Before(next.Deleted.At.Add(deletedGrace)) {
+		if rerr := c.removeDeleted(w, *next.Deleted, err, now); rerr != nil {
+			log.Printf("worker %s: couldn't remove it for its deleted account, retrying: %v", w.ID, rerr)
+		}
+	}
 }
 
 // keepRenewed saves next as w's renewal when it differs from last, and
@@ -151,7 +162,10 @@ func (c *Coordinator) saveRenewed(w Worker, r Renewed) {
 }
 
 // renew asks for an entitlement and presents it. A failure keeps the last
-// success and says why.
+// success and says why. An answer that the account was deleted pauses the
+// worker silently (accountDeleted), and so does a lapse answered after one,
+// rather than starting the owner's notices; a firm team's worker, which its
+// team pays for, lapses on either.
 func (c *Coordinator) renew(ctx context.Context, w Worker, last Renewed, now time.Time) (Renewed, error) {
 	m := c.mail
 	var signing ed25519.PublicKey
@@ -170,6 +184,10 @@ func (c *Coordinator) renew(ctx context.Context, w Worker, last Renewed, now tim
 		return failed(last, now, err), err
 	}
 	ent, err := m.cfg.Entitlements.Issue(ctx, EntitlementRequest{Account: cmp.Or(w.License, w.Account), Pay: w.Account, WorkerID: w.ID, MailboxID: w.Mailbox, SigningKey: signing})
+	own := !isFirmTeam(w.Account)
+	if own && (errors.Is(err, ErrAccountDeleted) || errors.Is(err, ErrAccountLapsed) && last.Deleted != nil) {
+		return c.accountDeleted(ctx, w, last, now, err), err
+	}
 	if errors.Is(err, ErrAccountLapsed) {
 		return c.lapsed(ctx, w, last, now, err), err
 	}
@@ -190,19 +208,26 @@ func (c *Coordinator) renew(ctx context.Context, w Worker, last Renewed, now tim
 		next.GraceEnds = time.Time{}
 	}
 	next = c.resumed(ctx, w, next, now)
+	if next.Lapsed == nil {
+		next.Deleted = nil
+	}
 	if !next.GraceEnds.IsZero() {
 		c.notice(ctx, w, &next, NoticePastDue, next.GraceEnds, next.GraceEnds)
 	}
 	return next, nil
 }
 
-// clone is r with its own Notices and Lapsed, so a step on it leaves r, as
-// the loop caches it, alone.
+// clone is r with its own Notices, Lapsed and Deleted, so a step on it
+// leaves r, as the loop caches it, alone.
 func (r Renewed) clone() Renewed {
 	r.Notices = maps.Clone(r.Notices)
 	if r.Lapsed != nil {
 		l := *r.Lapsed
 		r.Lapsed = &l
+	}
+	if r.Deleted != nil {
+		d := *r.Deleted
+		r.Deleted = &d
 	}
 	return r
 }

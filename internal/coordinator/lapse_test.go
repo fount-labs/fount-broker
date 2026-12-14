@@ -11,16 +11,20 @@ import (
 
 // standing is fount-infra's entitlement state for the test account.
 type standing struct {
-	mu     sync.Mutex
-	grace  time.Time // past_due until then
-	lapsed bool
-	issued int
+	mu      sync.Mutex
+	grace   time.Time // past_due until then
+	lapsed  bool
+	deleted bool
+	issued  int
 }
 
 func (s *standing) Issue(_ context.Context, req EntitlementRequest) (Entitlement, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.issued++
+	if s.deleted {
+		return Entitlement{}, fmt.Errorf("fount-infra: %w (deleted)", ErrAccountDeleted)
+	}
 	if s.lapsed {
 		return Entitlement{}, fmt.Errorf("fount-infra: %w", ErrAccountLapsed)
 	}

@@ -280,6 +280,20 @@ removed, removed before, unknown, not enrolled, or a handle's own address, which
 Anything else is retried next pass, and the list survives a restart. The edge keeps a tombstone, so
 the address can't be taken by another handle and comes back to its own only after 30 days.
 
+**A deleted account's worker** (fount `account-deletion-removes-agents.md` §3.3). The owner
+removing it with a list is the way it should go. As a backstop, when fount-infra answers a solo
+worker's renewal `403 no_access` with reason `deleted`, the coordinator pauses it at the edge as a
+lapse does but sends no owner notice, and keeps when that was first said. If fount-infra still says
+so once 7 days (`deletedGrace`) have passed, the worker is removed as a list leaving it out would
+remove it: it and its jobs leave the state and its mailbox goes on `State.Releases` in one
+`commitSecurity`, then its objects are deleted. Being entitled again within the 7 days resumes it.
+No admin signed this, so nothing is appended to the log; the commit records the removal in
+`State.Removed`, with the cause `fount-infra: account deleted` and fount-infra's answer, and
+`securityDigest` covers it. A log that still names such a worker is otherwise unchanged: the
+coordinator treats the worker as gone when the next entry is appended, so the team's other
+members can still change it. A firm team's worker follows its team's billing and is never removed
+this way.
+
 **Deleting a team** (launch-plan X4). An admin deletes a firm team with a list that says
 `"deleted": true` and names no member and no worker. It's checked like any list (an admin signs
 it, in order), so it leaves out every worker, and each worker's address is released as above. It

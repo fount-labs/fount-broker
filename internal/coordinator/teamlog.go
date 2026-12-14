@@ -727,6 +727,11 @@ func (c *Coordinator) commitEntry(team string, prior *teamState, entry TeamEntry
 	var rotated []string
 	for _, id := range slices.Sorted(maps.Keys(next.workers)) {
 		w := c.state.Workers[id]
+		if _, ok := c.state.Removed[id]; w == nil && ok {
+			// The coordinator removed it with no entry (accountdeleted.go):
+			// the log may still name it, and nothing follows it.
+			continue
+		}
 		if w == nil {
 			return nil, fmt.Errorf("worker %s is gone", id)
 		}
@@ -781,25 +786,13 @@ func (c *Coordinator) commitEntry(team string, prior *teamState, entry TeamEntry
 		oldWorkers[id] = c.state.Workers[id]
 		c.state.Workers[id] = nw
 	}
-	oldJobs := map[string]*Job{}
-	for _, w := range removed {
-		oldWorkers[w.ID] = c.state.Workers[w.ID]
-		delete(c.state.Workers, w.ID)
-		for id, j := range c.state.Jobs {
-			if j.WorkerID == w.ID {
-				oldJobs[id] = j
-				delete(c.state.Jobs, id)
-			}
-		}
-	}
-	restoreReleases := c.releaseLocked(removed)
+	unforget := c.forgetLocked(removed)
 	c.state.Teams[team] = &Team{ID: team, Log: log, Rotate: rotate, Billing: billing, Owner: owner, state: next}
 	mintedFor, minted := c.state.TeamMints[team]
 	delete(c.state.TeamMints, team)
 	if err := c.commitSecurity(func() {
-		restoreReleases()
+		unforget()
 		maps.Copy(c.state.Workers, oldWorkers)
-		maps.Copy(c.state.Jobs, oldJobs)
 		if existed {
 			c.state.Teams[team] = t
 		} else {
