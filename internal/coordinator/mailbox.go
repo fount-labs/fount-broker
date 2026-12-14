@@ -23,6 +23,7 @@ import (
 //	record/mail/ledger.json    what was acted on (mailledger.go)
 //	record/mail/pending.json   what the coordinator still owes a message once acted on (mailintake.go)
 //	record/mail/handles.json   each reply-token handle's thread
+//	record/mail/messages.json  each received Message-ID's thread
 //	root/threads/<thread>/<YYYY-MM-DD-edge id>/   each message's folder, as intake wrote it
 //	record/mail/held/<thread>/<YYYY-MM-DD-edge id>/   a held message's, until it is run
 //
@@ -35,6 +36,7 @@ const (
 	mailLedgerPath   = prefixMailRecord + "ledger.json"
 	mailPendingPath  = prefixMailRecord + "pending.json"
 	mailHandlesPath  = prefixMailRecord + "handles.json"
+	mailMessagesPath = prefixMailRecord + "messages.json"
 )
 
 // ErrNoMailbox is a worker with no address yet.

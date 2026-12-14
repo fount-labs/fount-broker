@@ -3,9 +3,12 @@ package coordinator
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/fount-labs/fount-broker/internal/mail"
 )
 
 // A received email on a thread is one entry, kind "mail": the edge's id for
@@ -179,6 +182,58 @@ func threadHandle(t *Tree, th *threadRecord) (string, error) {
 		h[handle], th.Handle = th.ID, handle
 		return handle, writeJSON(t, mailHandlesPath, h)
 	}
+}
+
+// messageThreads maps each received email's Message-ID, without its angle
+// brackets and lowercased, to the thread it was placed on.
+type messageThreads map[string]string
+
+func messageKey(id string) string {
+	return strings.ToLower(strings.TrimSpace(strings.Trim(strings.TrimSpace(id), "<>")))
+}
+
+// noteMessageID records that the email with Message-ID id is on thread. The
+// first thread an ID was placed on keeps it.
+func noteMessageID(t *Tree, id, thread string) error {
+	key := messageKey(id)
+	if key == "" {
+		return nil
+	}
+	m := messageThreads{}
+	if _, err := readJSON(t, mailMessagesPath, &m); err != nil {
+		return err
+	}
+	if _, ok := m[key]; ok {
+		return nil
+	}
+	m[key] = thread
+	return writeJSON(t, mailMessagesPath, m)
+}
+
+// conversationThread is the thread of the nearest email the worker has that
+// an email answers: its In-Reply-To, else the last of its References that
+// one was placed on. It reads them signed or not, as reply tokens are read
+// (mail.CheckReplyTokenHeaders). Nil when none is.
+func conversationThread(t *Tree, inReplyTo, references string) (*threadRecord, error) {
+	m := messageThreads{}
+	if _, err := readJSON(t, mailMessagesPath, &m); err != nil || len(m) == 0 {
+		return nil, err
+	}
+	ids := mail.MessageIDs(inReplyTo)
+	refs := mail.MessageIDs(references)
+	slices.Reverse(refs)
+	for _, id := range append(ids, refs...) {
+		thread, ok := m[messageKey(id)]
+		if !ok {
+			continue
+		}
+		th, err := loadThread(t, thread)
+		if errors.Is(err, ErrNoThread) {
+			continue
+		}
+		return th, err
+	}
+	return nil, nil
 }
 
 // The display form of a mail entry is Desktop's mail-in (view.rs), with an
