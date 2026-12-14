@@ -476,6 +476,29 @@ scripts/compare-signed.py /Applications/Fount.app/Contents/MacOS/fount-broker \
 `compare-signed.py` checks that the signed binary is the release's `.unsigned`
 build plus a signature and nothing else.
 
+## Verifying Fount's servers
+
+`fount-verify` checks every enclave that can see plaintext (the mail edge and
+its vaults, the Cloud coordinator and its vaults, the pool runner, Tinfoil's
+router and web-search enclave) against
+[`cmd/fount-verify/manifest.json`](cmd/fount-verify/manifest.json):
+
+```sh
+go install github.com/fount-labs/fount-broker/cmd/fount-verify@latest
+fount-verify          # a few seconds
+fount-verify --json
+```
+
+For each enclave it verifies a fresh attestation with `tinfoil-go`'s V3
+verifier, checks that the TLS key serving it is the one attested, and reads
+the measured `tinfoil-config.yml` out of the release provenance the
+attestation carries. It then checks that config against rules (no test API,
+vault-held keys, prod keys, pinned images, exact allowlists, release floors),
+and checks the links between enclaves: each key, commitment or repository one
+names must be what another attests or reports over its attested key. Hops that
+aren't enclaves are printed as TRUSTED with what each sees. The exit code is 1
+if any check fails.
+
 ## License
 
 Apache-2.0.

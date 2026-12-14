@@ -1,0 +1,73 @@
+{
+    "chip_id": "8ae0de1c0d04dd3c758adac43a82a5f3146342660caefea0a7714414dd9055c4a56d1502273d85bbad86d625096a206c9335c23d05df3f99911bf155fadba753",
+    "config_commitment": "7dec0bf5a90f171cecc73f2637148a95adfe92790dfeab4a7022d337d2419d32",
+    "config_send_commitment": "",
+    "coordinator": {
+        "authority_key": "1wO0nULeGDbGNjkrSD1wGGx+VEutQot1QPpnngR9/AE=",
+        "boots": {
+            "count": 2,
+            "rate_limited": 0,
+            "wrong_host": 0,
+            "allowance": 2.118339478473333,
+            "last_at": "2026-12-13T19:58:48.137053936Z",
+            "last_generation": 135,
+            "last_repo": "fount-labs/fount-cloud",
+            "last_tag": "v0.1.0",
+            "last_chip_id": "5f1c38440309f694758adac43a82a5f3146342660caefea0a7714414dd9055c4a56d1502273d85bbad86d625096a206c9335c23d05df3f99d8896a3238a54a92",
+            "last_transfer_key_fp": "a2dad299b90278bd",
+            "last_tls_key_fp": "edc815bc67fffc62894015052c9e144a1d50cb27c53336daeca50db49c3fb739"
+        },
+        "config_authority_key": "1wO0nULeGDbGNjkrSD1wGGx+VEutQot1QPpnngR9/AE=",
+        "coordinator_hosts": [
+            "coordinator.fount.containers.tinfoil.dev"
+        ],
+        "count_floor": 0,
+        "generation_floor": 133,
+        "generation_source": "pulled from a vault",
+        "has_generation": true,
+        "instance": "ac09e9ad80d40c964eb9b6b3264cdcf2",
+        "last_sync": {
+            "at": "2026-12-14T18:21:47.089349151Z"
+        },
+        "register": {
+            "booted": true,
+            "count": 0,
+            "generation": 135,
+            "head": "86f7e051bacdbe65",
+            "version": 2
+        }
+    },
+    "edge_min_tag": "v0.1.0",
+    "freshness_expires_at": "2026-12-16T23:48:30Z",
+    "has_keyset": true,
+    "has_s3": true,
+    "has_send_keyset": false,
+    "keyset_commitment": "7dec0bf5a90f171cecc73f2637148a95adfe92790dfeab4a7022d337d2419d32",
+    "last_peer": {
+        "kind": "edge",
+        "key_fingerprint": "a2dad299b90278bd",
+        "repo": "fount-labs/fount-cloud",
+        "tag": "v0.1.0",
+        "chip_id": "5f1c38440309f694758adac43a82a5f3146342660caefea0a7714414dd9055c4a56d1502273d85bbad86d625096a206c9335c23d05df3f99d8896a3238a54a92",
+        "freshness_expires_at": "2026-12-16T23:48:30Z",
+        "tls_key_fp": "edc815bc67fffc62894015052c9e144a1d50cb27c53336daeca50db49c3fb739"
+    },
+    "peers": [
+        "cloud-vault-a.fount.containers.tinfoil.dev",
+        "cloud-vault-b.fount.containers.tinfoil.dev"
+    ],
+    "recovery": {
+        "pending_shares": 0,
+        "recipients": 3,
+        "threshold": 2
+    },
+    "refusals": null,
+    "release_tag": "v0.1.2",
+    "same_chip_as_last_peer": false,
+    "self_check_error": "",
+    "self_checked_at": "2026-12-14T18:18:16.497780544Z",
+    "send_source": "",
+    "source": "pulled from https://cloud-vault-a.fount.containers.tinfoil.dev",
+    "transfer_key_fp": "1a7aa53f8675b770",
+    "uptime_s": 83017
+}

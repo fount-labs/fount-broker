@@ -1,0 +1,66 @@
+{
+    "chip_id": "8ae0de1c0d04dd3c758adac43a82a5f3146342660caefea0a7714414dd9055c4a56d1502273d85bbad86d625096a206c9335c23d05df3f99911bf155fadba753",
+    "config_commitment": "7dec0bf5a90f171cecc73f2637148a95adfe92790dfeab4a7022d337d2419d32",
+    "config_send_commitment": "",
+    "coordinator": {
+        "authority_key": "1wO0nULeGDbGNjkrSD1wGGx+VEutQot1QPpnngR9/AE=",
+        "boots": {
+            "count": 0,
+            "rate_limited": 0,
+            "wrong_host": 0,
+            "allowance": 0
+        },
+        "config_authority_key": "1wO0nULeGDbGNjkrSD1wGGx+VEutQot1QPpnngR9/AE=",
+        "coordinator_hosts": [
+            "coordinator.fount.containers.tinfoil.dev"
+        ],
+        "count_floor": 0,
+        "generation_floor": 133,
+        "generation_source": "pulled from a vault",
+        "has_generation": true,
+        "instance": "1fb4ee9b15ea723f81d07ecb90321e06",
+        "last_sync": {
+            "at": "2026-12-14T18:21:38.177967189Z"
+        },
+        "register": {
+            "booted": true,
+            "count": 0,
+            "generation": 135,
+            "head": "86f7e051bacdbe65",
+            "version": 2
+        }
+    },
+    "edge_min_tag": "v0.1.0",
+    "freshness_expires_at": "2026-12-16T23:48:30Z",
+    "has_keyset": true,
+    "has_s3": true,
+    "has_send_keyset": false,
+    "keyset_commitment": "7dec0bf5a90f171cecc73f2637148a95adfe92790dfeab4a7022d337d2419d32",
+    "last_peer": {
+        "kind": "vault",
+        "key_fingerprint": "1a7aa53f8675b770",
+        "repo": "fount-labs/fount-cloud-vault",
+        "tag": "v0.1.2",
+        "chip_id": "8ae0de1c0d04dd3c758adac43a82a5f3146342660caefea0a7714414dd9055c4a56d1502273d85bbad86d625096a206c9335c23d05df3f99911bf155fadba753",
+        "freshness_expires_at": "2026-12-16T23:48:30Z",
+        "tls_key_fp": "081844e3376a95d65425c1c1c0dd4945c563985eff34d93dda2be7ea52b866eb"
+    },
+    "peers": [
+        "cloud-vault-a.fount.containers.tinfoil.dev",
+        "cloud-vault-b.fount.containers.tinfoil.dev"
+    ],
+    "recovery": {
+        "pending_shares": 0,
+        "recipients": 3,
+        "threshold": 2
+    },
+    "refusals": null,
+    "release_tag": "v0.1.2",
+    "same_chip_as_last_peer": true,
+    "self_check_error": "",
+    "self_checked_at": "2026-12-14T17:25:36.452145453Z",
+    "send_source": "",
+    "source": "pulled from https://cloud-vault-a.fount.containers.tinfoil.dev",
+    "transfer_key_fp": "6adf1d4d4c0fbef8",
+    "uptime_s": 82577
+}

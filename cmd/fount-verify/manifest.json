@@ -1,0 +1,100 @@
+{
+  "version": 1,
+  "updated": "2026-12-14",
+  "enclaves": [
+    {
+      "name": "edge",
+      "kind": "mail-edge",
+      "host": "edge.fount.containers.tinfoil.dev",
+      "repo": "fount-labs/fount-mail-edge",
+      "min_tag": "v0.15.0",
+      "open_egress": {"storage": "the S3 forwarder only; it holds no key or secret and relays TLS it can't read"}
+    },
+    {
+      "name": "vault-a",
+      "kind": "mail-vault",
+      "host": "vault-a.fount.containers.tinfoil.dev",
+      "repo": "fount-labs/fount-mail-vault",
+      "min_tag": "v0.2.1",
+      "open_egress": {"peers": "a vault boots before its peer exists, and an allowlist must resolve at boot"}
+    },
+    {
+      "name": "vault-b",
+      "kind": "mail-vault",
+      "host": "vault-b.fount.containers.tinfoil.dev",
+      "repo": "fount-labs/fount-mail-vault",
+      "min_tag": "v0.2.1",
+      "open_egress": {"peers": "a vault boots before its peer exists, and an allowlist must resolve at boot"}
+    },
+    {
+      "name": "coordinator",
+      "kind": "coordinator",
+      "host": "coordinator.fount.containers.tinfoil.dev",
+      "repo": "fount-labs/fount-cloud",
+      "min_tag": "v0.1.0",
+      "open_egress": {"storage": "the S3 forwarder only; it holds no key or secret and relays TLS it can't read"}
+    },
+    {
+      "name": "cloud-vault-a",
+      "kind": "cloud-vault",
+      "host": "cloud-vault-a.fount.containers.tinfoil.dev",
+      "repo": "fount-labs/fount-cloud-vault",
+      "min_tag": "v0.1.2",
+      "open_egress": {"peers": "a vault boots before its peer exists, and an allowlist must resolve at boot"}
+    },
+    {
+      "name": "cloud-vault-b",
+      "kind": "cloud-vault",
+      "host": "cloud-vault-b.fount.containers.tinfoil.dev",
+      "repo": "fount-labs/fount-cloud-vault",
+      "min_tag": "v0.1.2",
+      "open_egress": {"peers": "a vault boots before its peer exists, and an allowlist must resolve at boot"}
+    },
+    {
+      "name": "runner-pool",
+      "kind": "runner",
+      "host": "runner-pool.fount.containers.tinfoil.dev",
+      "repo": "fount-labs/fount-cloud-runner-prod",
+      "min_tag": "v0.1.0"
+    },
+    {
+      "name": "tinfoil-router",
+      "kind": "tinfoil",
+      "discover": true,
+      "repo": "tinfoilsh/confidential-model-router"
+    },
+    {
+      "name": "websearch",
+      "kind": "tinfoil",
+      "host": "websearch.tinfoil.sh",
+      "repo": "tinfoilsh/confidential-websearch"
+    }
+  ],
+  "keys": {
+    "account_signing_spki": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2S0PFpKlFLsgiNpoC6qgSFUpEifccdiHV1Bu0KXmafgSooL/5gXsm6UVe0LSJX1E3uuYqw8Fsi0lVvCzJ/RjGFnRI1PE1mK/Uj4Nk/NeJs+z6JGZFDJuq0y0+HpI1SzvKUW3f6J703Qy/Yt0+0c0l9FNGBxVaHewrBCpJMizrbuN/AZKSln7CWI6+TMBcetTpJ6IpYsHjc0e5fq3FGKkHH1oyeDS2q3lPcAqmx2g9ido8S4nMrkVCko/U1L4FhqCa/LducGz9MBtDkBcXQcZXaIin7+JCJT8mCeh67tajqQ9sM0TCJFvS1+jhf0FYOPYaxg1eEv7LfPLN9qNQgREPQIDAQAB",
+    "entitlement_verify_key": "SFGtxHgwCfhpp7R03IDEcJy2RuX0a/KH9oGTDOXy6/4=",
+    "operator_key": "6b8cebf9ea0a064955b8673b49d715d70be2265b89c025b483a8e8ceec4ae986"
+  },
+  "runner_allowlist": [
+    "proxy.fount.sh",
+    "atc.tinfoil.sh",
+    "router-0.tinfoil.sh",
+    "inference.tinfoil.sh",
+    "websearch.tinfoil.sh",
+    "ghcr.io",
+    "pkg-containers.githubusercontent.com",
+    "coordinator.fount.containers.tinfoil.dev"
+  ],
+  "trusted": [
+    {"name": "your mail provider, and the sender's", "sees": "the email itself, as with any email; an agent's protection starts at the edge"},
+    {"name": "mail gateways mx1/mx2.fountbox.com", "sees": "sender IPs, greeting, timing and size; they relay TLS to the edge and hold no mail key"},
+    {"name": "relay out.fountbox.com", "sees": "which mail servers the edge delivers to, when, and how much; the edge pins its key (SEND_RELAY_PINS)"},
+    {"name": "proxy api.fount.sh / proxy.fount.sh", "sees": "IP, account, model, request sizes and timing; model bodies are sealed to the Tinfoil enclave (EHBP)"},
+    {"name": "control plane (fount-infra Lambdas, KMS)", "sees": "accounts, devices and billing. It CAN MINT A DEVICE CREDENTIAL FOR ANY ACCOUNT; that opens the coordinator's client channel, though an agent's keys still need one of the owner's devices"},
+    {"name": "S3", "sees": "ciphertext, sizes and timing"},
+    {"name": "DNS (Route 53)", "sees": "nothing of content; it decides where fountbox.com mail is delivered"},
+    {"name": "Clerk, Stripe, Resend", "sees": "sign-in, billing, and the email Fount sends you"},
+    {"name": "Exa, behind Tinfoil's websearch enclave", "sees": "search queries after Tinfoil's PII filter, in plaintext"},
+    {"name": "DoH resolvers (dns.google, cloudflare-dns.com)", "sees": "the domains of people who mail you, from Desktop's sender checks"}
+  ]
+}

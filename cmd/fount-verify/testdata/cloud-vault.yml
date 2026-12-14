@@ -1,0 +1,83 @@
+# Fount Cloud vault pair: the same vault image in COORDINATOR_MODE, holding the
+# coordinator's keyset (its wrapping key), the backup bucket's credentials, the
+# generation keyset and the rollback counter's register. See
+# fount-mail-vault docs/COORDINATOR-COUNTER.md. Released from the root of the
+# public fount-labs/fount-cloud-vault repo, hosts cloud-vault-a and
+# cloud-vault-b: the Cloud pair takes peers only from its own VAULT_REPO, so
+# mail and Cloud keys never mix. Everything here is measured, so every value
+# is public, and changing one takes a new release.
+#
+# DRAFT, from fount-mail-vault dbfbb0a (main) cloud/tinfoil-config.yml. Each value not
+# known yet carries a TODO marker naming work G; the release check refuses a
+# tag while one is left in this file.
+cvm-version: 0.14.19 # https://github.com/tinfoilsh/cvmimage/releases/latest, no `v`
+cpus: 2
+memory: 4096
+
+attested-keys:
+  - id: transfer # x25519: keysets, shares, and imports are sealed to this
+    key: x25519
+
+networks:
+  # A vault calls both VAULT_PEERS, itself included, through the shim, and has
+  # to boot while its peer doesn't exist; see the mail pair's tinfoil-config.yml.
+  peers:
+    egress: open
+
+containers:
+  - name: vault
+    # fount-mail-vault v0.3.0: Build Image run 49084200133 from main at e9f0f12
+    # (COORDINATOR_MODE, the boot proof, counter version 2, the share check).
+    image: "ghcr.io/fount-labs/fount-mail-vault@sha256:bb1cfb258ab1cf5e914f88238635c1d3eb979900aef18d4f1cf0316ca1458a6a"
+    networks: [peers]
+    keys: [transfer]
+    attestation: true
+    restart: always
+    healthcheck:
+      test: ["CMD", "/vault", "health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 1m
+    ports: ["8080:8080"]
+    env:
+      - VAULT_REPO: "fount-labs/fount-cloud-vault"
+      - EDGE_REPO: "fount-labs/fount-cloud" # the production coordinator's config repo; never fount-cloud-coordinator, the test repo
+      - EDGE_MIN_TAG: "v0.1.0" # the coordinator repo's first release with the vault boot; raise to retire old ones
+      - KEYSET_COMMITMENT: "7dec0bf5a90f171cecc73f2637148a95adfe92790dfeab4a7022d337d2419d32" # cloud-vault-a's /generate on v0.1.0 (step 4.4), checked offline with drives A and B
+      - SEND_KEYSET_COMMITMENT: "" # the Cloud pair holds no send keyset
+      - VAULT_PEERS: "cloud-vault-a.fount.containers.tinfoil.dev,cloud-vault-b.fount.containers.tinfoil.dev"
+      - RECOVERY_RECIPIENTS: "age1vefgpdwkf7sgwlm92j22g68f8ngzvjmvl6npnq0nnqt3r7vza33sn9e9az,age1d5v3nda0lym7ver5dagcww97ezzpd8qfzsvldhrucla9ua5a59psxwstu0,age14y0wtd7fuvy48kgg2xdsks66g3m8ycuu6su7x9klnnp8gevnx5sq2ajs8p" # the Cloud holders, drives A, B and C (runbook step 4.0)
+      - RECOVERY_THRESHOLD: "2" # any two of the three drives recover the keyset
+      - OPERATOR_KEY: "6b8cebf9ea0a064955b8673b49d715d70be2265b89c025b483a8e8ceec4ae986" # the mail pair's; signs vaultctl import-s3
+      - COORDINATOR_MODE: "1"
+      - GENERATION_AUTHORITY_KEY: "1wO0nULeGDbGNjkrSD1wGGx+VEutQot1QPpnngR9/AE=" # cloud-vault-a's /generate-generation on v0.1.1 (step 4.7); also the edge's COORDINATOR_AUTHORITY_KEY
+      # At least the highest generation the edge has seen, or it refuses the
+      # new coordinator's first as stale_generation. coordinator-a left the
+      # prod edge on 2026-12-01 for the dev edge, keeping its disk and so its
+      # count, and was stopped on 2026-12-12 at /status .mail.generation 33:
+      # the prod edge has seen at most that. Plus 100 to spare.
+      - GENERATION_FLOOR: "133"
+      - COUNT_FLOOR: "0" # a first register: no backup exists yet; after a total loss, at least the newest backup's security sequence
+      # The prod coordinator's hostname, exactly one (re-review N5: two listed
+      # hosts' instances fence each other at every restart). A boot is only for
+      # the enclave whose attested TLS key serves it. Required with
+      # GENERATION_AUTHORITY_KEY, allowed from v0.1.0.
+      - COORDINATOR_HOSTS: "coordinator.fount.containers.tinfoil.dev"
+
+shim:
+  upstream-port: 8080
+  paths:
+    - /health
+    - /status
+    - /generate
+    - /transfer/begin
+    - /transfer/finish
+    - /recovery/bundle
+    - /recovery/share
+    - /operator/begin
+    - /operator/import
+    - /generate-generation
+    - /coordinator/counter
+    - /register/head
+    - /register/apply
