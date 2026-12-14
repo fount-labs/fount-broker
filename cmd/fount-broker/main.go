@@ -17,6 +17,7 @@ import (
 	"syscall"
 
 	"github.com/fount-labs/fount-broker/internal/broker"
+	"github.com/fount-labs/fount-broker/internal/egress"
 	"github.com/fount-labs/fount-broker/internal/mail/verify"
 	"github.com/fount-labs/fount-broker/internal/policy"
 	"github.com/fount-labs/fount-broker/internal/proxy"
@@ -29,6 +30,9 @@ var version = "dev"
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
 	log.SetPrefix("fount-broker: ")
+	if err := egress.Lock(); err != nil {
+		log.Fatal(err)
+	}
 	if len(os.Args) > 1 && os.Args[1] == "--version" {
 		fmt.Println(version)
 		return

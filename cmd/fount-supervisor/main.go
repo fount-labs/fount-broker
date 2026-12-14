@@ -36,6 +36,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/fount-labs/fount-broker/internal/egress"
 	"github.com/fount-labs/fount-broker/internal/filetree"
 	"github.com/fount-labs/fount-broker/internal/supervisor"
 )
@@ -43,6 +44,9 @@ import (
 func main() {
 	log.SetFlags(0)
 	log.SetPrefix("fount-supervisor: ")
+	if err := egress.Lock(); err != nil {
+		log.Fatal(err)
+	}
 	if len(os.Args) < 2 {
 		log.Fatal("usage: fount-supervisor unpack|run|serve [flags]")
 	}

@@ -120,6 +120,7 @@ import (
 
 	"github.com/fount-labs/fount-broker/internal/channel"
 	"github.com/fount-labs/fount-broker/internal/coordinator"
+	"github.com/fount-labs/fount-broker/internal/egress"
 	"github.com/fount-labs/fount-broker/internal/healthcheck"
 	"github.com/fount-labs/fount-broker/internal/infraent"
 	"github.com/fount-labs/fount-broker/internal/jobcred"
@@ -133,6 +134,9 @@ import (
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
 	log.SetPrefix("fount-coordinator: ")
+	if err := egress.Lock(); err != nil {
+		log.Fatal(err)
+	}
 	if len(os.Args) > 1 && os.Args[1] == "health" {
 		url := "http://127.0.0.1:8790/health"
 		if len(os.Args) > 2 {
