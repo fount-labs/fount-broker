@@ -150,12 +150,15 @@ func TestAnEmailWithNoFilesIsAlternativeAtTheTop(t *testing.T) {
 	}
 }
 
-func TestFromCarriesTheAgentsLabel(t *testing.T) {
+func TestFromCarriesTheAgentsName(t *testing.T) {
 	for address, want := range map[string]string{
 		"research.dev@dev.fountbox.com":           `"Research" <research.dev@dev.fountbox.com>`,
 		"accounts-payable.smith@fountbox.com":     `"Accounts Payable" <accounts-payable.smith@fountbox.com>`,
 		"e2e-mailf-6b185101.dev@dev.fountbox.com": `"E2e Mailf 6b185101" <e2e-mailf-6b185101.dev@dev.fountbox.com>`,
-		"smith@fountbox.com":                      "smith@fountbox.com",
+		"tax-helper@fountbox.com":                 `"Tax Helper" <tax-helper@fountbox.com>`,
+		"smith@fountbox.com":                      `"Smith" <smith@fountbox.com>`,
+		".dev@dev.fountbox.com":                   ".dev@dev.fountbox.com",
+		"-@fountbox.com":                          "-@fountbox.com",
 	} {
 		if got := fromHeader(address); got != want {
 			t.Errorf("%s: got %s, want %s", address, got, want)

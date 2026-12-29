@@ -145,18 +145,20 @@ func buildMessage(o outgoing) ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-// fromHeader is address with the agent's label as its display name: a
-// label.handle@ address's label, each word capitalised (email-reply-polish.md
-// C7). The name is quoted printable ASCII, the one form the edge's From
-// parser takes with a name; an address with no label, or a name outside that
-// form, goes bare.
+// fromHeader is address with the agent's name as its display name, each word
+// capitalised (email-reply-polish.md C7): a flat name@ address's whole name, or
+// a legacy label.handle@ address's label (flat-agent-addresses.md). The name is
+// quoted printable ASCII, the one form the edge's From parser takes with a
+// name; an address with no name, or a name outside that form, goes bare.
 func fromHeader(address string) string {
 	local, _, _ := strings.Cut(address, "@")
-	dot := strings.LastIndexByte(local, '.')
-	if dot <= 0 {
+	if dot := strings.LastIndexByte(local, '.'); dot >= 0 {
+		local = local[:dot]
+	}
+	words := strings.FieldsFunc(local, func(r rune) bool { return r == '-' || r == '_' })
+	if len(words) == 0 {
 		return address
 	}
-	words := strings.FieldsFunc(local[:dot], func(r rune) bool { return r == '-' || r == '_' })
 	for i, w := range words {
 		words[i] = strings.ToUpper(w[:1]) + w[1:]
 	}
